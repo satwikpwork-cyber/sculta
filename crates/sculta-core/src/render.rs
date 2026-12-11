@@ -961,7 +961,11 @@ fn render_framebuffer(
                 let raw_a = mat.color[3].clamp(0.0, 1.0);
                 let trans = mat.transmission.clamp(0.0, 1.0);
                 // Show transmissive glass/water as translucent in the software preview too.
-                let eff_a = if trans > 1e-4 && raw_a >= 0.995 {
+                let eff_a = if trans > 1e-4 && raw_a >= 0.995 && mat.thickness > 0.0 {
+                    // Solid transmissive bodies (gems) stay mostly opaque so their shape
+                    // still reads in the preview.
+                    (1.0 - 0.3 * trans).clamp(0.6, 0.95)
+                } else if trans > 1e-4 && raw_a >= 0.995 {
                     (1.0 - 0.72 * trans).clamp(0.12, 0.95)
                 } else {
                     raw_a

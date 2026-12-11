@@ -59,9 +59,11 @@ pub(crate) fn linear_rgba_to_srgb(rgba: [f32; 4]) -> [f32; 4] {
 /// Converts sRGB `color[0..3]` and `emissive[0..3]` to linear RGB per glTF 2.0,
 /// emits `alphaMode: "BLEND"` whenever `color[3] < 1.0`, and records any used KHR
 /// material extensions (`KHR_materials_transmission`, `KHR_materials_ior`,
-/// `KHR_materials_emissive_strength`) in `used_extensions`.
+/// `KHR_materials_emissive_strength`, `KHR_materials_volume`, `KHR_materials_dispersion`)
+/// in `used_extensions`.
 fn build_gltf_material(
     mat: &Material,
+    meters_per_unit: f64,
     used_extensions: &mut BTreeSet<&'static str>,
 ) -> serde_json::Value {
     let base_color = srgb_rgba_to_linear(mat.color);
@@ -111,6 +113,24 @@ fn build_gltf_material(
             serde_json::json!({ "ior": ior }),
         );
     }
+    // Thickness is a length: scale it to glTF metres like the positions.
+    let thickness = (f64::from(mat.thickness.max(0.0)) * meters_per_unit) as f32;
+    if thickness > 0.0 {
+        used_extensions.insert("KHR_materials_volume");
+        mat_exts.insert(
+            "KHR_materials_volume".into(),
+            serde_json::json!({ "thicknessFactor": thickness }),
+        );
+        // The dispersion extension only applies to volumetric materials.
+        let dispersion = mat.dispersion.max(0.0);
+        if dispersion > 1e-6 {
+            used_extensions.insert("KHR_materials_dispersion");
+            mat_exts.insert(
+                "KHR_materials_dispersion".into(),
+                serde_json::json!({ "dispersion": dispersion }),
+            );
+        }
+    }
     if !mat_exts.is_empty() {
         obj["extensions"] = serde_json::Value::Object(mat_exts);
     }
@@ -119,7 +139,7 @@ fn build_gltf_material(
 
 fn gltf_material_dedup_key(mat: &Material) -> String {
     format!(
-        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}",
+        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}",
         mat.name,
         mat.color,
         mat.metallic,
@@ -129,6 +149,8 @@ fn gltf_material_dedup_key(mat: &Material) -> String {
         mat.transmission,
         mat.ior,
         mat.double_sided,
+        mat.dispersion,
+        mat.thickness,
     )
 }
 
@@ -938,7 +960,7 @@ pub(crate) fn write_named_glb_bytes(
         let mats: Vec<serde_json::Value> = mesh
             .materials
             .iter()
-            .map(|mat| build_gltf_material(mat, &mut used_extensions))
+            .map(|mat| build_gltf_material(mat, unit.meters_per_unit(), &mut used_extensions))
             .collect();
         format!(r#","materials":{}"#, serde_json::Value::Array(mats))
     } else {
@@ -1219,7 +1241,7 @@ pub fn write_scene_glb_bytes_with_options(
                 let key = gltf_material_dedup_key(mat);
                 let mslot = *mat_dedup.entry(key).or_insert_with(|| {
                     let idx = gltf_materials.len();
-                    gltf_materials.push(build_gltf_material(mat, &mut used_extensions));
+                    gltf_materials.push(build_gltf_material(mat, unit.meters_per_unit(), &mut used_extensions));
                     idx
                 });
                 prim["material"] = serde_json::json!(mslot);

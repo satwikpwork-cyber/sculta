@@ -21,71 +21,131 @@ pub struct Metal {
     pub name: &'static str,
     pub composition: &'static str,
     pub density: f64,
+    /// Linear-RGB specular color at normal incidence (F0), for a physically based metal
+    /// material. Pure metals use measured values; alloys are blends of them.
+    pub f0: [f32; 3],
 }
 
-const fn m(name: &'static str, composition: &'static str, density: f64) -> Metal {
+const fn m(name: &'static str, composition: &'static str, density: f64, f0: [f32; 3]) -> Metal {
     Metal {
         name,
         composition,
         density,
+        f0,
+    }
+}
+
+/// A physically based, polished material for a metal: fully metallic, with the metal's
+/// color, and `roughness` (about `0.1` for a high polish, `0.4` and up for satin or matte).
+pub fn metal_material(mt: &Metal, roughness: f32) -> crate::Material {
+    let c = mt.f0.map(crate::export::linear_to_srgb);
+    crate::Material {
+        name: mt.name.to_string(),
+        color: [c[0], c[1], c[2], 1.0],
+        metallic: 1.0,
+        roughness: roughness.clamp(0.0, 1.0),
+        ..crate::Material::default()
     }
 }
 
 /// JewelCraft's Precious and Base metal lists.
 pub const METALS: &[Metal] = &[
-    m("Yellow Gold 24K", "Au 99.9%", 19.32),
-    m("Yellow Gold 22K", "Au 91.6%, Ag 4.9%, Cu 3.5%", 17.86),
+    m("Yellow Gold 24K", "Au 99.9%", 19.32, [1.000, 0.766, 0.336]),
+    m(
+        "Yellow Gold 22K",
+        "Au 91.6%, Ag 4.9%, Cu 3.5%",
+        17.86,
+        [0.990, 0.760, 0.350],
+    ),
     m(
         "Yellow Gold 18K",
         "Au 75.3%, Ag 16.5%, Cu 6.7%, Zn 1.5%",
         15.53,
+        [0.975, 0.745, 0.395],
     ),
     m(
         "Yellow Gold 14K",
         "Au 58.4%, Ag 9.8%, Cu 28%, Zn 3.8%",
         13.05,
+        [0.950, 0.735, 0.440],
     ),
     m(
         "Yellow Gold 10K",
         "Au 41.7%, Ag 11.2%, Cu 40.5%, Zn 6.6%",
         11.47,
+        [0.920, 0.720, 0.470],
     ),
-    m("White Gold 18K Pd", "Au 78.7%, Cu 8.3%, Pd 13%", 15.66),
+    m(
+        "White Gold 18K Pd",
+        "Au 78.7%, Cu 8.3%, Pd 13%",
+        15.66,
+        [0.820, 0.780, 0.710],
+    ),
     m(
         "White Gold 18K Ni",
         "Au 75.15%, Cu 8.75%, Ni 12%, Zn 4.1%",
         14.69,
+        [0.800, 0.770, 0.700],
     ),
     m(
         "White Gold 14K Pd",
         "Au 58.55%, Cu 7.2%, Ag 20%, Pd 13.5%, Zn 0.75%",
         14.6,
+        [0.810, 0.770, 0.690],
     ),
     m(
         "White Gold 14K Ni",
         "Au 58.43%, Cu 21%, Ni 12.73%, Zn 7.84%",
         12.61,
+        [0.800, 0.760, 0.680],
     ),
     m(
         "White Gold 10K",
         "Au 41.7%, Cu 35.7%, Ni 10.3%, Zn 12.3%",
         10.99,
+        [0.800, 0.750, 0.660],
     ),
     m(
         "Rose Gold 18K",
         "Au 75.3%, Cu 23.3%, Ag 1.2%, Zn 0.2%",
         15.02,
+        [0.980, 0.710, 0.520],
     ),
-    m("Rose Gold 14K", "Au 58.4%, Cu 39.2%, Ag 2%, Zn 0.4%", 13.03),
-    m("Rose Gold 10K", "Au 41.5%, Cu 55%, Ag 3%, Zn 0.5%", 11.52),
-    m("Platinum 950", "Pt 95%, Ru 5%", 20.7),
-    m("Platinum 900", "Pt 90%, Ir 10%", 21.54),
-    m("Palladium 950", "Pd 95%, Ru 5%", 12.16),
-    m("Silver Sterling", "Ag 92.5%, Cu 7.5%", 10.36),
-    m("Brass", "Cu 85%, Zn 15%", 8.75),
-    m("Bronze", "Cu 92%, Sn 8%", 8.8),
-    m("Steel Stainless", "Grade 420", 7.75),
-    m("Titanium", "Ti6Al4V", 4.43),
+    m(
+        "Rose Gold 14K",
+        "Au 58.4%, Cu 39.2%, Ag 2%, Zn 0.4%",
+        13.03,
+        [0.970, 0.670, 0.530],
+    ),
+    m(
+        "Rose Gold 10K",
+        "Au 41.5%, Cu 55%, Ag 3%, Zn 0.5%",
+        11.52,
+        [0.960, 0.650, 0.530],
+    ),
+    m("Platinum 950", "Pt 95%, Ru 5%", 20.7, [0.673, 0.637, 0.585]),
+    m(
+        "Platinum 900",
+        "Pt 90%, Ir 10%",
+        21.54,
+        [0.673, 0.637, 0.585],
+    ),
+    m(
+        "Palladium 950",
+        "Pd 95%, Ru 5%",
+        12.16,
+        [0.733, 0.697, 0.652],
+    ),
+    m(
+        "Silver Sterling",
+        "Ag 92.5%, Cu 7.5%",
+        10.36,
+        [0.962, 0.949, 0.922],
+    ),
+    m("Brass", "Cu 85%, Zn 15%", 8.75, [0.910, 0.778, 0.423]),
+    m("Bronze", "Cu 92%, Sn 8%", 8.8, [0.875, 0.635, 0.415]),
+    m("Steel Stainless", "Grade 420", 7.75, [0.670, 0.640, 0.600]),
+    m("Titanium", "Ti6Al4V", 4.43, [0.542, 0.497, 0.449]),
 ];
 
 fn tokens(s: &str) -> Vec<String> {

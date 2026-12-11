@@ -994,6 +994,10 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
             "transmission",
             "ior",
             "double_sided",
+            "dispersion",
+            "thickness",
+            "metal",
+            "stone",
             "faces",
             "tag",
         ],
@@ -2187,7 +2191,7 @@ impl<'a> Parser<'a> {
                         if !(d.is_finite() && d > 0.0) {
                             return Err(format!("{ctx}: density must be positive (g/cm³)"));
                         }
-                        custom = jr::Metal { name: "custom", composition: "", density: d };
+                        custom = jr::Metal { name: "custom", composition: "", density: d, f0: [0.8; 3] };
                         &custom
                     }
                     (Some(n), None) => jr::metal(n).map_err(|e| format!("{ctx}: {e}"))?,
@@ -4138,17 +4142,49 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "mat" | "material" => {
+                // A named metal or stone gives a physically based starting point; any other
+                // argument given overrides that field.
+                let metal_kw = kw.get("metal").map(|v| v.as_str(&ctx)).transpose()?;
+                let stone_kw = kw.get("stone").map(|v| v.as_str(&ctx)).transpose()?;
+                let base = match (metal_kw, stone_kw) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!("{ctx}: give metal= or stone=, not both"))
+                    }
+                    (Some(n), None) => {
+                        let mt = sculta_core::jewel::report::metal(n)
+                            .map_err(|e| format!("{ctx}: {e}"))?;
+                        sculta_core::jewel::report::metal_material(mt, 0.1)
+                    }
+                    (None, Some(n)) => {
+                        let st = sculta_core::jewel::stone(n).ok_or_else(|| {
+                            format!(
+                                "{ctx}: unknown stone '{n}' (stones: {})",
+                                sculta_core::jewel::STONES
+                                    .iter()
+                                    .map(|s| s.name)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        })?;
+                        let bb = mesh.aabb();
+                        sculta_core::jewel::stone_material(st, (bb.max.z - bb.min.z) as f32)
+                    }
+                    (None, None) => sculta_core::Material {
+                        name: "mat".into(),
+                        roughness: 0.5,
+                        ..Default::default()
+                    },
+                };
                 let mname = kw
                     .get("name")
                     .or_else(|| pos.first())
                     .map(|v| v.as_str(&ctx))
                     .transpose()?
-                    .unwrap_or("mat")
-                    .to_string();
+                    .map_or(base.name.clone(), str::to_string);
                 let mut rgba = if let Some(cv) = kw.get("color").or_else(|| pos.get(1)) {
                     cv.as_rgba(&ctx)?
                 } else {
-                    [0.78, 0.80, 0.84, 1.0]
+                    base.color
                 };
                 let metallic = kw
                     .get("metallic")
@@ -4156,14 +4192,14 @@ impl<'a> Parser<'a> {
                     .or_else(|| pos.get(2))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
-                    .unwrap_or(0.0) as f32;
+                    .map_or(base.metallic, |x| x as f32);
                 let roughness = kw
                     .get("roughness")
                     .or_else(|| kw.get("r"))
                     .or_else(|| pos.get(3))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
-                    .unwrap_or(0.5) as f32;
+                    .map_or(base.roughness, |x| x as f32);
                 if let Some(av) = kw
                     .get("alpha")
                     .or_else(|| kw.get("opacity"))
@@ -4186,28 +4222,25 @@ impl<'a> Parser<'a> {
                         (v.z as f32).clamp(0.0, 1.0),
                     ]
                 } else {
-                    [0.0, 0.0, 0.0]
+                    base.emissive
                 };
-                let emissive_strength = kw
-                    .get("emissive_strength")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(1.0) as f32;
-                let transmission = kw
-                    .get("transmission")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0) as f32;
-                let ior = kw
-                    .get("ior")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(1.5) as f32;
+                let num_or = |key: &str, dflt: f32| -> Result<f32, String> {
+                    Ok(kw
+                        .get(key)
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .map_or(dflt, |x| x as f32))
+                };
+                let emissive_strength = num_or("emissive_strength", base.emissive_strength)?;
+                let transmission = num_or("transmission", base.transmission)?;
+                let ior = num_or("ior", base.ior)?;
+                let dispersion = num_or("dispersion", base.dispersion)?;
+                let thickness = num_or("thickness", base.thickness)?;
                 let double_sided = kw
                     .get("double_sided")
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
-                    .unwrap_or(false);
+                    .unwrap_or(base.double_sided);
                 let tag_filter = kw
                     .get("faces")
                     .or_else(|| kw.get("tag"))
@@ -4223,6 +4256,8 @@ impl<'a> Parser<'a> {
                     transmission: transmission.clamp(0.0, 1.0),
                     ior: ior.clamp(1.0, 3.0),
                     double_sided,
+                    dispersion: dispersion.max(0.0),
+                    thickness: thickness.max(0.0),
                 };
                 mesh.assign_material(mat, tag_filter);
                 Ok(mesh)

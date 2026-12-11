@@ -138,6 +138,16 @@ pub struct Material {
     /// Render both sides of faces (emits glTF `doubleSided: true`).
     #[serde(default)]
     pub double_sided: bool,
+    /// Optical dispersion as glTF defines it, `20 / Abbe number` (`0.0` = none; diamond is about
+    /// `0.36`). Emits `KHR_materials_dispersion`, which splits light into colors ("fire") in
+    /// renderers that support it. Only used together with a volume (`thickness > 0`).
+    #[serde(default)]
+    pub dispersion: f32,
+    /// Volume thickness in model units (`KHR_materials_volume` `thicknessFactor`; `0.0` = thin
+    /// walled). Set it for solid transmissive objects such as gems, so viewers refract through
+    /// the whole body rather than a thin shell.
+    #[serde(default)]
+    pub thickness: f32,
 }
 
 impl Default for Material {
@@ -152,6 +162,8 @@ impl Default for Material {
             transmission: 0.0,
             ior: 1.5,
             double_sided: false,
+            dispersion: 0.0,
+            thickness: 0.0,
         }
     }
 }
