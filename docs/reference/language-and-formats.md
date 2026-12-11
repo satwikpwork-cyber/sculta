@@ -94,7 +94,7 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)` |
 | `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
-| `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check, settings `cutter()`, `prongs()`, `microprongs()`, `auto_prongs()`; layout `distribute()` along a path, `size_curve()`, `ring_size()`, `curve_length()`; reports `weight()`, `ring_size(band)`, `design_report()` and the CLI `--gem-map`; gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
+| `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check, settings `cutter()`, `prongs()`, `microprongs()`, `auto_prongs()`; layout `distribute()` along a path, `size_curve()`, `ring_size()`, `curve_length()`, `relax()`, `instance_faces()`; reports `weight()`, `ring_size(band)`, `design_report()` and the CLI `--gem-map`; gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
 
 ## Jewelry gems
 
@@ -162,6 +162,23 @@ beads = auto_prongs(stones, max_gap=0.6)
 | `distribute(gem, path, n=, size=, sizes=[(qty, size), ...], start=0, end=100, spacing=, tilt=0, rotation=0, offset=0, up=)` | Copies a one-gem part along `path`, rescaled to each size (defaults to the gem's own size). Without `spacing`, gems spread evenly from `start` to `end` (percent of the path length; a full closed loop leaves an even gap at the seam). With `spacing`, gems sit that far apart at the girdle starting at `start`. `tilt` turns gems about the path (`-90` faces them outward on a size curve, `90` inward), `rotation` about their own axis, `offset` lifts them along their table normal. `up` sets the path's up direction (default: the normal of a flat path). |
 | `curve_length(path)` | Length of a point list. |
 | `microprongs(row, path=curve, channel=true, channel_d=, channel_offset=, ...)` | With `path=`, side cutters sit in the curve's frame, between cutters sit midway between girdles along the curve, and a round channel (default diameter half the first gem's size) runs from the first to the last between cutter, or round the whole loop. Pass the same `tilt` you gave `distribute`. |
+
+### Spacing relax and instance on faces
+
+```sculta
+units("mm")
+_dome = sphere(10, segs=64)
+_p = gem("round", 1.2, at=[(1.25 * (i % 5) - 2.5, 1.25 * floor(i / 5) - 2.5, 10.3) for i in range(25)])
+pave = relax(_p, surface=_dome, spacing=0.15)     # even 0.15 mm gaps, every gem seated on the dome
+stones = instance_faces(gem("round", 1.5), box(10, 10, 10))   # one gem on each face, facing out
+```
+
+| Call | Meaning |
+| --- | --- |
+| `relax(gems, fixed=, surface=, spacing=0.2, tether=0.7, tolerance=0.03, strength=0.5, radius=, steps=4000, attract=false)` | JewelCraft's spacing tool, run until the gems stop moving. Gems in `gems` are pushed apart until their girdles sit `spacing` apart (measured centre to centre minus radii, as JewelCraft does); gems in `fixed` never move. With `surface`, each moved gem is cast onto that mesh along its table axis and turned to the surface normal. `attract=true` also pulls linked gems (girdles within `tether`) in to `spacing`, and `radius` limits movement to that distance around the fixed gems with a linear falloff: together they reproduce JewelCraft's behaviour while you drag a gem. Gems keep their own mesh pieces; gems fused into one piece (overlapping copies from one `at=[...]` batch) are rebuilt from their cut, stone and size, with a warning. |
+| `instance_faces(part, faces, pivot=(0,0,0))` | A copy of `part` on every face of `faces` (JewelCraft's Instance Face): `pivot` goes to the face centre, +Z along the face normal and +X along the face's first edge. Copies are not scaled. Run it once for the gems and once for their settings with the same faces to keep metal and stones in separate parts. |
+
+`crates/sculta-core/tests/jewel_distribute_ref.rs` checks both against JewelCraft in Blender: instance frames on warped quads, a triangle and a pentagon match exactly, and relax in JewelCraft's mode lands within 0.01 mm of its spacing tool.
 
 ### Reports: metal weight, ring size, design report, gem map
 

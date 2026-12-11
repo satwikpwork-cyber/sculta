@@ -606,3 +606,59 @@ pub fn distribute(proto: &PolyMesh, path: &Path, p: &DistributeParams) -> Result
     }
     Ok(out)
 }
+
+// ---------------------------------------------------------------------------------------------
+// Instance on faces (JewelCraft's Instance Face geometry nodes)
+// ---------------------------------------------------------------------------------------------
+
+/// Frame of a face as JewelCraft's `.face_rotation` node group builds it: origin at the mean of
+/// the face's corners, +Z along the face normal, +X along its first edge (projected flat).
+#[must_use]
+pub fn face_frame(mesh: &PolyMesh, face: usize) -> Option<(Vec3, [Vec3; 3])> {
+    let f = mesh.faces.get(face)?;
+    let pts: Vec<Vec3> = f.verts.iter().map(|&i| mesh.verts[i]).collect();
+    if pts.len() < 3 {
+        return None;
+    }
+    let c = pts.iter().fold(Vec3::ZERO, |s, p| s + *p) * (1.0 / pts.len() as f64);
+    // Newell normal.
+    let mut n = Vec3::ZERO;
+    for k in 0..pts.len() {
+        let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+        n += Vec3::new(
+            (a.y - b.y) * (a.z + b.z),
+            (a.z - b.z) * (a.x + b.x),
+            (a.x - b.x) * (a.y + b.y),
+        );
+    }
+    if n.len_sq() < 1e-30 {
+        return None;
+    }
+    let z = n.normalized();
+    let e = pts[1] - pts[0];
+    let ex = e - z * z.dot(e);
+    if ex.len_sq() < 1e-30 {
+        return None;
+    }
+    let x = ex.normalized();
+    Some((c, [x, z.cross(x), z]))
+}
+
+/// A copy of `proto` on every face of `faces` (port of JewelCraft's Instance Face): `pivot` of
+/// the prototype goes to the face centre, its +Z along the face normal and +X along the face's
+/// first edge. Copies are not scaled. Degenerate faces are skipped.
+#[must_use]
+pub fn instance_faces(proto: &PolyMesh, faces: &PolyMesh, pivot: Vec3) -> PolyMesh {
+    let mut out = PolyMesh::new();
+    for fi in 0..faces.faces.len() {
+        let Some((c, [x, y, z])) = face_frame(faces, fi) else {
+            continue;
+        };
+        let mut m = proto.clone();
+        m.translate(-pivot);
+        m.rotate_mat3(&[[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]]);
+        m.translate(c);
+        out.append_mesh(&m);
+    }
+    out
+}

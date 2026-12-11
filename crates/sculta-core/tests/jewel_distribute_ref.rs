@@ -276,3 +276,108 @@ fn microprongs_on_path_match_jewelcraft() {
         );
     }
 }
+
+/// Instance on faces against JewelCraft's Instance Face (tools/jewelcraft_ref/gen_ref5.py).
+#[test]
+fn instance_faces_matches_jewelcraft() {
+    let fx: Value =
+        serde_json::from_str(include_str!("data/jewelcraft_instance_face_ref.json")).unwrap();
+    let mut faces = sculta_core::mesh::PolyMesh::new();
+    for v in fx["verts"].as_array().unwrap() {
+        faces.add_vert(v3(v));
+    }
+    for f in fx["faces"].as_array().unwrap() {
+        let idx: smallvec::SmallVec<[usize; 4]> = f
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i.as_u64().unwrap() as usize)
+            .collect();
+        faces.add_face(idx, 1, None);
+    }
+    let proto = make_gem(
+        "OVAL",
+        "DIAMOND",
+        GemSize {
+            size: Some(1.0),
+            ..Default::default()
+        },
+        1,
+    )
+    .unwrap();
+    let out = instance_faces(&proto, &faces, Vec3::ZERO);
+    let gems = out.gems();
+    let want = fx["instances"].as_array().unwrap();
+    assert_eq!(gems.len(), want.len());
+    for w in want {
+        let o = v3(&w["o"]);
+        let g = gems
+            .iter()
+            .min_by(|a, b| (a.origin - o).len().total_cmp(&(b.origin - o).len()))
+            .unwrap();
+        assert!(
+            (g.origin - o).len() < 1e-5,
+            "origin {:?} vs {o:?}",
+            g.origin
+        );
+        for (i, k) in ["x", "y", "z"].iter().enumerate() {
+            let wa = v3(&w[*k]).normalized();
+            assert!(
+                (g.axes[i].normalized() - wa).len() < 1e-5,
+                "axis {k}: {:?} vs {wa:?}",
+                g.axes[i]
+            );
+        }
+    }
+}
+
+/// Spacing relax in JewelCraft's own mode (fixed gem, effect radius, springs that pull) against
+/// its `lib/spacing.py` stepped in Blender (tools/jewelcraft_ref/gen_ref6.py).
+#[test]
+fn relax_matches_jewelcraft_spacing() {
+    use sculta_core::jewel::spacing::{relax, RelaxParams};
+    let fx: Value = serde_json::from_str(include_str!("data/jewelcraft_spacing_ref.json")).unwrap();
+    for c in fx.as_array().unwrap() {
+        let name = c["name"].as_str().unwrap();
+        let locked: Vec<usize> = c["locked"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as usize)
+            .collect();
+        let (mut free, mut fixed, mut free_idx) = (vec![], vec![], vec![]);
+        for (i, g) in c["gems"].as_array().unwrap().iter().enumerate() {
+            let mut m = make_gem(
+                "ROUND",
+                "DIAMOND",
+                GemSize {
+                    size: Some(f(&g[2])),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+            m.translate(Vec3::new(f(&g[0]), f(&g[1]), 0.0));
+            if locked.contains(&i) {
+                fixed.extend_from_slice(m.gems());
+            } else {
+                free.extend_from_slice(m.gems());
+                free_idx.push(i);
+            }
+        }
+        let mut p = RelaxParams::defaults(1.0);
+        p.radius = Some(f(&c["radius"]));
+        p.attract = true;
+        p.settle = 0.001;
+        let (moves, _) = relax(&free, &fixed, None, &p);
+        let want = c["final"].as_array().unwrap();
+        for (mv, &i) in moves.iter().zip(&free_idx) {
+            let w = v3(&want[i]);
+            assert!(
+                (mv.origin - w).len() < 0.01,
+                "{name} gem {i}: {:?} vs {w:?}",
+                mv.origin
+            );
+        }
+    }
+}
