@@ -119,6 +119,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
   - `deform`: `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"|"twist"|"taper"|"curve"|"lattice", ...)`
   - `curves`: `bezier([...])`, `nurbs([...])`, `sweep(profile2d, path3d, scale_end=, twist=)`
   - `uv`: `smooth(angle=35)`, `flat()`, `unwrap()`, `decimate(ratio=)`
+  - filigree: `scroll(w, kind="s"|"c", at=, rot=)` / `spiral(r0, r1, turns=)` point lists, `wire(path or [paths], r=, strands=3, twist=)` (twisted rope), `beads(path, d=, spacing=)` (granulation / milgrain), `filigree(outline, motif="scroll", size=, wire=, rim=, granules=)` lace panel in one piece
   - engraving & relief: `svg("logo.svg"|"<svg..>"|"M0 0...", size=, depth=)`, `heightmap("img.png", size=, depth=, base=, invert=)`, `piece | wrap(r, at=deg, inside=false)` onto a Y-axis band; engrave = art from z=-depth to +0.1 then `cut`, emboss = from z=-0.1 then `add`
   - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`; organic `a | blend(b, k=0.5, res=)` / `blend([a, b, c], k=)` smooth union (fillet radius k), `blend_cut`, `blend_intersect`, `offset(d)` grow/shrink (always watertight; res about k/4)
   - `scene`: multi-part `--scene` / `scene: true` exports across `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, `.svg`

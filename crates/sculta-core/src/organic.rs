@@ -22,6 +22,9 @@ pub enum BlendMode {
     Intersect,
 }
 
+/// Results above this many triangles are decimated down to it.
+pub const MAX_OUT_TRIS: usize = 150_000;
+
 /// Default cap on grid cells: about 64 MB of working memory in the worst case.
 pub const DEFAULT_MAX_CELLS: usize = 8_000_000;
 
@@ -36,22 +39,22 @@ pub struct BlendInfo {
     pub coarsened: bool,
 }
 
-struct Grid {
-    origin: Vec3,
-    h: f64,
-    n: [usize; 3],
+pub(crate) struct Grid {
+    pub(crate) origin: Vec3,
+    pub(crate) h: f64,
+    pub(crate) n: [usize; 3],
 }
 
 impl Grid {
     #[inline]
-    fn idx(&self, x: usize, y: usize, z: usize) -> usize {
+    pub(crate) fn idx(&self, x: usize, y: usize, z: usize) -> usize {
         (z * self.n[1] + y) * self.n[0] + x
     }
     #[inline]
-    fn pos(&self, x: usize, y: usize, z: usize) -> Vec3 {
+    pub(crate) fn pos(&self, x: usize, y: usize, z: usize) -> Vec3 {
         self.origin + Vec3::new(x as f64, y as f64, z as f64) * self.h
     }
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.n[0] * self.n[1] * self.n[2]
     }
 }
@@ -77,7 +80,7 @@ fn signed_distance(mesh: &PolyMesh, g: &Grid, band: f64) -> Vec<f32> {
 
     // Unsigned distance, exact near the surface: splat every triangle into the cells within a
     // thin shell (`seed`) of its bounding box, remembering each cell's closest surface point.
-    let seed = (2.0 * h).min(band);
+    let seed = (1.25 * h).min(band);
     let mut dist = vec![band_f; g.len()];
     let mut cp: Vec<[f32; 3]> = vec![[f32::NAN; 3]; g.len()];
     let cell = |v: f64, o: f64, n: usize, up: bool| -> usize {
@@ -231,7 +234,7 @@ fn signed_distance(mesh: &PolyMesh, g: &Grid, band: f64) -> Vec<f32> {
 
 /// Polynomial smooth minimum (blend radius `k`).
 #[inline]
-fn smin(a: f32, b: f32, k: f32) -> f32 {
+pub(crate) fn smin(a: f32, b: f32, k: f32) -> f32 {
     if k <= 0.0 {
         return a.min(b);
     }
@@ -244,7 +247,7 @@ fn smax(a: f32, b: f32, k: f32) -> f32 {
     -smin(-a, -b, k)
 }
 
-fn plan_grid(lo: Vec3, hi: Vec3, pad: f64, res: f64, max_cells: usize) -> (Grid, bool) {
+pub(crate) fn plan_grid(lo: Vec3, hi: Vec3, pad: f64, res: f64, max_cells: usize) -> (Grid, bool) {
     let lo = lo - Vec3::new(pad, pad, pad);
     let hi = hi + Vec3::new(pad, pad, pad);
     let size = hi - lo;
@@ -273,7 +276,7 @@ fn plan_grid(lo: Vec3, hi: Vec3, pad: f64, res: f64, max_cells: usize) -> (Grid,
 }
 
 /// Contour the zero level of `field` (negative inside) into a watertight Surface Nets mesh.
-fn contour(field: &mut [f32], g: &Grid, op_id: u32, tag: &str) -> Result<PolyMesh, String> {
+pub(crate) fn contour(field: &mut [f32], g: &Grid, op_id: u32, tag: &str) -> Result<PolyMesh, String> {
     let [nx, ny, nz] = g.n;
     // Keep the outer layer strictly outside so the surface closes.
     for z in 0..nz {
@@ -353,6 +356,11 @@ fn contour(field: &mut [f32], g: &Grid, op_id: u32, tag: &str) -> Result<PolyMes
     }
     taubin(&mut out, 4);
     out.ensure_outward_winding();
+    // Fine grids make very dense meshes; thin them with a watertight QEM pass so results stay
+    // well inside the per-part face budget.
+    if out.faces.len() * 2 > MAX_OUT_TRIS {
+        out = crate::ops::decimate_mesh(&out, 1.0, Some(MAX_OUT_TRIS), op_id)?;
+    }
     Ok(out)
 }
 
