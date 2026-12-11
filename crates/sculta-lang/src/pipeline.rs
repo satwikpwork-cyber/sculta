@@ -590,6 +590,8 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "thread" | "helix" => 5,
         "sweep" => 2,
         "text3d" | "text" => 3,
+        "svg" => 3,
+        "heightmap" | "relief" => 3,
         "gear" => 5,
         "gem" => 3,
         "gems" => 1,
@@ -638,6 +640,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "vcolor" | "bake_color" => 1,
         "solidify" | "deform" | "bisect" => 3,
         "blend" | "blend_cut" | "blend_intersect" | "offset" => 1,
+        "wrap" => 3,
         _ => return None,
     })
 }
@@ -707,6 +710,9 @@ const CALL_NAMES: &[&str] = &[
     "helix",
     "sweep",
     "text3d",
+    "svg",
+    "heightmap",
+    "relief",
     "text",
     "gear",
     "gem",
@@ -823,6 +829,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "blend_cut",
     "blend_intersect",
     "offset",
+    "wrap",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -928,6 +935,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
         "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
+        "svg" => &["src", "file", "path", "size", "depth", "d", "segs", "rot", "rotate", "at", "center", "z0"],
+        "heightmap" | "relief" => &["src", "file", "path", "size", "depth", "d", "base", "invert", "res", "cells", "rot", "rotate", "at", "center", "z0"],
         "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
         "gem" => &["cut", "size", "stone", "w", "width", "l", "length", "h", "depth", "ct", "rot", "rotate", "at", "center", "z0"],
         "gems" => &["part", "p"],
@@ -1026,6 +1035,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "remesh" => &["voxel_size", "size"],
         "blend" | "blend_cut" | "blend_intersect" => &["other", "k", "radius", "res"],
         "offset" => &["d", "dist", "res"],
+        "wrap" => &["r", "radius", "at", "angle", "inside"],
         "bisect" => &["normal", "offset", "clear_inner"],
         "group" => &["path", "name"],
         _ => return None,
@@ -2824,7 +2834,7 @@ impl<'a> Parser<'a> {
             | "color" | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
             | "unwrap" | "uv" | "tangents" | "decal_anchor" | "anchor" | "vcolor"
             | "bake_color" | "remesh" | "bisect" | "pivot" | "blend" | "blend_cut"
-            | "blend_intersect" | "offset" => {
+            | "blend_intersect" | "offset" | "wrap" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -3176,6 +3186,59 @@ impl<'a> Parser<'a> {
                     sculta_core::primitives::make_sweep(&prof, &path, closed, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 }
+            }
+            "svg" => {
+                let src = kw
+                    .get("src")
+                    .or_else(|| kw.get("file"))
+                    .or_else(|| kw.get("path"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing SVG file, markup or path data"))?
+                    .as_str(&ctx)?;
+                let size = get_num_any(1, &["size"], Some(10.0))?;
+                let depth = get_num_any(2, &["depth", "d"], Some(0.5))?;
+                let segs = whole_count(kw.get("segs").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(12.0), &ctx)?;
+                let text = if src.trim_start().starts_with('<') || !src.trim_end().to_ascii_lowercase().ends_with(".svg") {
+                    src.to_string()
+                } else {
+                    let bytes = self.scene.load_asset_bytes(src).map_err(|e| format!("{ctx}: {e}"))?;
+                    String::from_utf8(bytes).map_err(|_| format!("{ctx}: '{src}' is not UTF-8 text"))?
+                };
+                sculta_core::relief::svg_solid(&text, size, depth, 0.0, segs, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "heightmap" | "relief" => {
+                let src = kw
+                    .get("src")
+                    .or_else(|| kw.get("file"))
+                    .or_else(|| kw.get("path"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing image file (PNG or PGM)"))?
+                    .as_str(&ctx)?;
+                let (w, l) = match kw.get("size").or_else(|| pos.get(1)) {
+                    None => (10.0, None),
+                    Some(Val::List(items)) if items.len() == 2 => (items[0].as_num(&ctx)?, Some(items[1].as_num(&ctx)?)),
+                    Some(v) => (v.as_num(&ctx)?, None),
+                };
+                let depth = get_num_any(2, &["depth", "d"], Some(0.5))?;
+                let base = kw.get("base").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or((depth * 0.3).max(1e-3));
+                let invert = kw.get("invert").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
+                let bytes = self.scene.load_asset_bytes(src).map_err(|e| format!("{ctx}: {e}"))?;
+                let img = sculta_core::relief::image::decode_gray(&bytes).map_err(|e| format!("{ctx}: {e}"))?;
+                // Keep the picture's aspect ratio unless both sides are given.
+                let l = l.unwrap_or(w * img.h as f64 / img.w as f64);
+                let cells = match kw.get("res") {
+                    Some(v) => {
+                        let r = v.as_num(&ctx)?;
+                        if !(r > 0.0) {
+                            return Err(format!("{ctx}: res must be positive"));
+                        }
+                        (w.max(l) / r).ceil() as usize + 1
+                    }
+                    None => whole_count(kw.get("cells").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(256.0), &ctx)?,
+                };
+                sculta_core::relief::heightfield(&img, w, l, depth, base, invert, cells, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
             }
             "text3d" | "text" => {
                 let txt = kw
@@ -4768,6 +4831,28 @@ impl<'a> Parser<'a> {
                 .map_err(|e| format!("{ctx}: {e}"))?;
                 self.organic_note(&ctx, k, res, &info);
                 Ok(out)
+            }
+            "wrap" => {
+                let r = kw
+                    .get("r")
+                    .or_else(|| kw.get("radius"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing radius r"))?
+                    .as_num(&ctx)?;
+                let at = kw
+                    .get("at")
+                    .or_else(|| kw.get("angle"))
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let inside = kw
+                    .get("inside")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                sculta_core::relief::wrap(&mesh, r, at, inside).map_err(|e| format!("{ctx}: {e}"))
             }
             "offset" => {
                 let d = kw
