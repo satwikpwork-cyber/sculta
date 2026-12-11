@@ -1611,8 +1611,15 @@ impl PolyMesh {
     }
 
     pub fn rotate_deg(&mut self, rx: f64, ry: f64, rz: f64) {
-        let had_mf = self.manifold_certified();
         let m = Vec3::euler_xyz_deg_matrix(rx, ry, rz);
+        self.rotate_mat3(&m);
+    }
+
+    /// Rotate by a proper rotation matrix (row-major, `v' = M v`), carrying surfaces, decal
+    /// anchors and gems along.
+    pub fn rotate_mat3(&mut self, m: &[[f64; 3]; 3]) {
+        let m = *m;
+        let had_mf = self.manifold_certified();
         for v in &mut self.verts {
             *v = v.mul_mat3(&m);
         }

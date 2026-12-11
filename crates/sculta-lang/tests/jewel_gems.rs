@@ -378,3 +378,50 @@ w = design_report(metal="silver", ring=band)
     assert!(notes.contains("Ring size (band): 16.9"), "{notes}");
     assert!(num(&s, "w") > 0.0);
 }
+
+// ----- Spacing relax and instance on faces -----
+
+#[test]
+fn instance_faces_puts_a_copy_on_every_face() {
+    let s = run(r#"units("mm")
+_faces = box(10, 10, 10)
+stones = instance_faces(gem("round", 1.5), _faces)
+heads = instance_faces(prongs(gem("round", 1.5)), _faces)
+ct = gems(stones)
+"#)
+    .unwrap();
+    let st = s.get_part("stones").unwrap();
+    assert_eq!(st.gems().len(), 6);
+    for g in st.gems() {
+        // Table along the face normal, girdle at the face centre.
+        assert!((g.origin.len() - 5.0).abs() < 1e-9);
+        assert!(g.up().dot(g.origin.normalized()) > 1.0 - 1e-9);
+    }
+    assert_eq!(part_count(&s, "heads"), 12);
+}
+
+#[test]
+fn relax_spreads_gems_to_the_gap() {
+    let s = run(r#"units("mm")
+_c = gem("round", 1.5)
+_row = gem("round", 1.5, at=[(1.6, 0, 0), (3.2, 0, 0), (4.9, 0, 0)])
+row = relax(_row, fixed=_c, spacing=0.2)
+close = gem_overlap(row, gap=0.17)
+_dome = sphere(10, segs=64)
+_p = gem("round", 1.2, at=[(1.25 * (i % 5) - 2.5, 1.25 * floor(i / 5) - 2.5, 10.3) for i in range(25)])
+pave = relax(_p, surface=_dome, spacing=0.15)
+close2 = gem_overlap(pave, gap=0.11)
+"#)
+    .unwrap();
+    assert_eq!(num(&s, "close"), 0.0);
+    assert_eq!(num(&s, "close2"), 0.0);
+    // Every gem on the dome: girdle on the surface, table along the normal.
+    for g in s.get_part("pave").unwrap().gems() {
+        assert!((g.origin.len() - 10.0).abs() < 0.05, "{:?}", g.origin);
+        assert!(g.up().dot(g.origin.normalized()) > 0.99);
+    }
+    let e = run(r#"units("mm")
+r = relax(box(1, 1, 1))"#)
+    .unwrap_err();
+    assert!(e.contains("holds no gems"), "{e}");
+}

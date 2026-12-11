@@ -168,7 +168,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,weight,design_report)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -190,6 +190,8 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "size_curve" => Some("size_curve(size=7, fmt=\"us\") or size_curve(diameter=17.35); start=\"top\"|\"bottom\", segs=128"),
         "ring_size" => Some("ring_size(size=7, fmt=\"us\") or ring_size(diameter=) or ring_size(circumference=) or ring_size(band) to measure"),
         "curve_length" => Some("curve_length(path)"),
+        "instance_faces" => Some("instance_faces(part, faces_mesh, pivot=(0,0,0))"),
+        "relax" => Some("relax(gems, fixed=, surface=, spacing=0.2, tether=0.7, tolerance=0.03, strength=0.5, radius=, steps=4000)"),
         "weight" => Some("weight(part, metal=\"yellow gold 18k\") or weight(parts=[...], density=g/cm3); default: every part without gems"),
         "design_report" => Some("design_report(metal=\"yellow gold 14k\", ring=band, parts=[...], json=false)"),
         "cutter" | "cutters" => Some("cutter(gems, hole=true, handle=true, seat=0, curve_seat=, detail=)"),
@@ -268,6 +270,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `distribute(gem, path, n=12, size=, sizes=[(qty, size), ...], start=0, end=100, spacing=, tilt=0, rotation=0, offset=0, up=)` — copies one gem along a point list (`size_curve()`, `bezier()`, ...) like JewelCraft's Distribute on Curve: `start`/`end` in percent of the length (a full closed loop spreads evenly), `spacing=` switches to fixed girdle gaps, `tilt=-90` faces gems outward on a size curve.\n\
              - `curve_length(path)` — length of a point list.\n\
              - `microprongs(row, path=curve, channel=true, channel_d=, channel_offset=)` — with `path=`, cutters follow the curve and a round channel runs under the row.\n\
+             - `relax(gems, fixed=, surface=, spacing=0.2, tether=0.7, tolerance=0.03, strength=0.5, radius=, attract=false)` — JewelCraft's spacing tool run to rest: pushes gems apart to `spacing` around `fixed` gems, snapping onto `surface` along each gem's axis.\n\
+             - `instance_faces(part, faces, pivot=(0,0,0))` — a copy of part on every face: centre, +Z on the face normal, +X along its first edge (JewelCraft's Instance Face).\n\
              Reports:\n\
              - `weight(part, metal=\"yellow gold 18k\")` or `density=` g/cm³ — grams (no part: every part without gems). Metals: yellow/white/rose gold 24K-10K, platinum 950/900, palladium 950, silver sterling, brass, bronze, steel, titanium.\n\
              - `ring_size(band)` — measures the finger hole (axis X, Y or Z) and prints US/UK/CH/JP/HK sizes; returns the inner diameter.\n\

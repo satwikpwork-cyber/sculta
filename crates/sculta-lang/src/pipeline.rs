@@ -595,6 +595,8 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "gems" => 1,
         "gem_overlap" => 2,
         "distribute" => 2,
+        "instance_faces" => 2,
+        "relax" => 1,
         "size_curve" | "ring_size" => 1,
         "curve_length" => 1,
         "weight" => 1,
@@ -710,6 +712,8 @@ const CALL_NAMES: &[&str] = &[
     "gems",
     "gem_overlap",
     "distribute",
+    "instance_faces",
+    "relax",
     "size_curve",
     "ring_size",
     "curve_length",
@@ -927,6 +931,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
             "gem", "path", "n", "count", "size", "sizes", "start", "end", "spacing", "gap", "tilt", "rot_x",
             "rotation", "rot_z", "offset", "loc_z", "up",
         ],
+        "instance_faces" => &["part", "faces", "pivot"],
+        "relax" => &["gems", "fixed", "surface", "spacing", "tether", "tolerance", "strength", "radius", "steps", "attract"],
         "size_curve" => &["size", "fmt", "format", "diameter", "d", "circumference", "start", "segs", "segments"],
         "ring_size" => &["size", "fmt", "format", "diameter", "d", "circumference", "part"],
         "weight" => &["part", "parts", "metal", "density"],
@@ -3392,6 +3398,89 @@ impl<'a> Parser<'a> {
                 }
                 sculta_core::jewel::make_gem(cut_name, stone_name, size, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "instance_faces" => {
+                let proto = kw
+                    .get("part")
+                    .or_else(|| pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing the part to copy (e.g. instance_faces(stone, faces))"))?
+                    .as_mesh(&ctx)?;
+                let faces = kw
+                    .get("faces")
+                    .or_else(|| pos.get(1))
+                    .ok_or_else(|| format!("{ctx}: missing the mesh whose faces get a copy"))?
+                    .as_mesh(&ctx)?;
+                if faces.faces.len() > 5000 {
+                    return Err(format!("{ctx}: {} faces is more than the 5000 supported", faces.faces.len()));
+                }
+                let pivot = kw.get("pivot").map(|v| v.as_vec3(&ctx)).transpose()?.unwrap_or(Vec3::ZERO);
+                let mut m = sculta_core::jewel::layout::instance_faces(&proto, &faces, pivot);
+                if m.faces.is_empty() {
+                    return Err(format!("{ctx}: no usable faces (all degenerate?)"));
+                }
+                for f in &mut m.faces {
+                    f.op_id = op_id;
+                }
+                m
+            }
+            "relax" => {
+                use sculta_core::jewel::spacing as sp;
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                let src = kw
+                    .get("gems")
+                    .or_else(|| pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing the gems to relax (e.g. relax(pave, fixed=center))"))?
+                    .as_mesh(&ctx)?;
+                if src.gems().is_empty() {
+                    return Err(format!("{ctx}: the part holds no gems (make them with gem())"));
+                }
+                let fixed = kw.get("fixed").map(|v| v.as_mesh(&ctx)).transpose()?;
+                let surface = kw.get("surface").map(|v| v.as_mesh(&ctx)).transpose()?;
+                let mut p = sp::RelaxParams::defaults(mpu);
+                let opt = |k: &str| -> Result<Option<f64>, String> { kw.get(k).map(|v| v.as_num(&ctx)).transpose() };
+                if let Some(v) = opt("spacing")? { p.spacing = v; }
+                if let Some(v) = opt("tether")? { p.tether = v.max(0.0); }
+                if let Some(v) = opt("tolerance")? { p.tolerance = v.max(0.0); }
+                if let Some(v) = opt("strength")? { p.strength = v.clamp(0.01, 10.0); }
+                if let Some(v) = opt("radius")? {
+                    if v <= 0.0 {
+                        return Err(format!("{ctx}: radius must be positive"));
+                    }
+                    if fixed.is_none() {
+                        return Err(format!("{ctx}: radius= limits movement around fixed= gems; give fixed="));
+                    }
+                    p.radius = Some(v);
+                }
+                if let Some(v) = opt("steps")? { p.max_steps = whole_count(v, &ctx)?.clamp(1, 20000); }
+                if let Some(v) = kw.get("attract") { p.attract = v.as_bool(&ctx)?; }
+                if src.gems().len() + fixed.as_ref().map_or(0, |f| f.gems().len()) > 2000 {
+                    return Err(format!("{ctx}: more than 2000 gems"));
+                }
+                let fixed_gems = fixed.as_ref().map_or_else(Vec::new, |f| f.gems().to_vec());
+                let (moves, steps) = sp::relax(src.gems(), &fixed_gems, surface.as_ref(), &p);
+                let mut m = match sp::apply_moves(&src, &moves) {
+                    Ok(m) => m,
+                    Err(_) => {
+                        // Fused gems (overlapping copies of one batch): make them again apart.
+                        self.scene.push_warning(
+                            "relax: gems in this part were fused together, so they were rebuilt from their cut, stone and size (custom materials are reset)",
+                        );
+                        sp::rebuild_moved(&src, &moves, op_id).map_err(|e| format!("{ctx}: {e}"))?
+                    }
+                };
+                let moved = src.gems().iter().zip(&moves).filter(|(g, mv)| (g.origin - mv.origin).len() > p.settle * 10.0).count();
+                let pairs = sculta_core::jewel::gem_overlaps(m.gems(), (p.spacing - p.tolerance) / 1.0001);
+                self.scene.push_note(format!(
+                    "relax: moved {moved} of {} gem(s) in {steps} step(s){}; {} pair(s) still closer than {:.3} mm",
+                    moves.len(),
+                    if steps >= p.max_steps { " (step limit reached)" } else { "" },
+                    pairs.len(),
+                    (p.spacing - p.tolerance) * mpu
+                ));
+                for f in &mut m.faces {
+                    f.op_id = op_id;
+                }
+                m
             }
             "distribute" => {
                 use sculta_core::jewel::layout as jl;

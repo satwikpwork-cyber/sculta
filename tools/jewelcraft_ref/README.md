@@ -28,3 +28,10 @@ The fixtures in `tests/data/jewelcraft_distribute_ref.json` and
 volume and (for the channel) bounding box. JewelCraft trims its channel from the curve spline's
 first point, which on its size curve is a quarter turn from where Follow Path starts; the open
 ring case therefore skips the channel check (Sculta runs the channel under the gems).
+
+Spacing relax and instance on faces, checked by the same test file:
+
+```bash
+/tmp/bpyenv/bin/python tools/jewelcraft_ref/gen_ref5.py   # Instance Face frames -> ref5.json
+/tmp/bpyenv/bin/python tools/jewelcraft_ref/gen_ref6.py   # lib/spacing.py stepped 3000 times -> ref6.json
+```

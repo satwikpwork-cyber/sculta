@@ -21,6 +21,7 @@ use crate::mesh::{Material, PolyMesh};
 pub mod settings;
 pub mod layout;
 pub mod report;
+pub mod spacing;
 
 /// Gem volume model used by the carat estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
