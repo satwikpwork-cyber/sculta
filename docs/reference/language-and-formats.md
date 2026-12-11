@@ -92,9 +92,34 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 | `deform` | `deform` | `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"\|"twist"\|"taper", axis=, angle=, factor=, subdivs=)`, `deform("curve", path=, axis=)`, `deform("lattice", corners=[8 Vec3 points in (x,y,z) bit order])` |
 | `curves` | `curves` | `bezier([(x,y,z), ...], segs=24)`, `nurbs([(x,y,z), ...], degree=3, segs=32, weights=)`, `extrude2d(outer, z0, z1, holes=...)`, `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` |
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)` |
-| `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
+| `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)`; organic `blend(b, k=, res=)`, `blend_cut`, `blend_intersect`, `offset(d, res=)` (see [Organic shapes](#organic-shapes)) |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
 | `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check, settings `cutter()`, `prongs()`, `microprongs()`, `auto_prongs()`; layout `distribute()` along a path, `size_curve()`, `ring_size()`, `curve_length()`, `relax()`, `instance_faces()`; reports `weight()`, `ring_size(band)`, `design_report()` and the gem map (CLI `--gem-map`, MCP `*.gemmap.svg`); gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
+
+## Organic shapes
+
+`blend`, `blend_cut`, `blend_intersect` and `offset` model with signed distance fields: each solid becomes a distance field on a voxel grid, the fields combine with a smooth minimum, and Surface Nets turns the result back into a mesh. Joins grow a fillet instead of a hard crease, so leaves melt into a stem, a bezel flows into a shank, and blobs read as one cast piece. The output is always watertight and manifold.
+
+| Call | Result |
+| --- | --- |
+| `a \| blend(b, k=0.5, res=)`, `a \| blend([b, c], k=)`, `blend([a, b, c], k=)` | Smooth union. `k` is the fillet radius in model units; `k=0` is a hard union (voxelized). |
+| `a \| blend_cut(b, k=)` | Carve `b` (or the smooth union of a list) out of `a`, rounding the cut edge. |
+| `a \| blend_intersect(b, k=)` | Keep only what lies in both, with rounded edges. |
+| `a \| offset(d, res=)` | Grow (`d > 0`, every edge becomes round) or shrink (`d < 0`) a solid by `d`. |
+
+`res=` is the voxel size (`0`, the default, picks the bounding-box diagonal / 160). Use about `k / 4` or finer for a visible fillet; a warning says when `k` is under two voxels, or when the grid (capped at 8 million voxels) forced a coarser `res`. The result keeps the base part's material and gets smooth shading. Blends produce dense meshes, so blend the metal first and then cut gem seats into it.
+
+```text
+units("mm")
+_band = torus(9.0, 0.85, segs=96, rings=24) | rot(90, 0, 0)
+def leaf(a, side, s) = sphere(1, segs=32) | scale(2.4 * s, 1.0 * s, 0.35) | rot(0, 0, side * 28) | rot(0, a, 0) | move(9.6 * sin(rad(a)), side * 0.9, 9.6 * cos(rad(a)))
+_cup = cyl(2.9, 1.8, segs=64, at=(0, 0, 10.5))
+_metal = blend([_band, _cup, leaf(-38, 1, 1), leaf(-52, -1, 0.85), leaf(38, -1, 1), leaf(52, 1, 0.85)], k=0.9, res=0.05)
+stone = gem("oval", w=4.6, l=5.6, at=(0, 0, 11.7))
+ring = _metal | cut(cutter(stone)) | mat(metal="18k rose gold")
+```
+
+This is `tools/render/example_vine_ring.sc`. It builds in about 1.3 s natively, or 3.7 s in WASM.
 
 ## Jewelry gems
 

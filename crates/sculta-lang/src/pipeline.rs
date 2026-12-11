@@ -637,6 +637,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "decal_anchor" | "anchor" => 6,
         "vcolor" | "bake_color" => 1,
         "solidify" | "deform" | "bisect" => 3,
+        "blend" | "blend_cut" | "blend_intersect" | "offset" => 1,
         _ => return None,
     })
 }
@@ -818,6 +819,10 @@ const PIPE_OP_NAMES: &[&str] = &[
     "bisect",
     "pivot",
     "group",
+    "blend",
+    "blend_cut",
+    "blend_intersect",
+    "offset",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -1019,6 +1024,8 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
             "multiply",
         ],
         "remesh" => &["voxel_size", "size"],
+        "blend" | "blend_cut" | "blend_intersect" => &["other", "k", "radius", "res"],
+        "offset" => &["d", "dist", "res"],
         "bisect" => &["normal", "offset", "clear_inner"],
         "group" => &["path", "name"],
         _ => return None,
@@ -2816,13 +2823,29 @@ impl<'a> Parser<'a> {
             | "pattern_linear" | "pattern_radial" | "array" | "radial" | "mat" | "material"
             | "color" | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
             | "unwrap" | "uv" | "tangents" | "decal_anchor" | "anchor" | "vcolor"
-            | "bake_color" | "remesh" | "bisect" | "pivot" => {
+            | "bake_color" | "remesh" | "bisect" | "pivot" | "blend" | "blend_cut"
+            | "blend_intersect" | "offset" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
                 let mut rest = pos;
                 let first = rest.remove(0);
                 let was_list = matches!(first, Val::List(_));
+                // `blend([a, b, c], k=)`: blend the list's members with each other, not their
+                // hard union with nothing.
+                if was_list
+                    && rest.is_empty()
+                    && matches!(name, "blend" | "blend_cut" | "blend_intersect")
+                {
+                    let Val::List(items) = first else { unreachable!() };
+                    let mut ms = mesh_list(items, &ctx)?;
+                    if ms.len() < 2 {
+                        return Err(format!("{ctx}: needs at least two meshes to blend"));
+                    }
+                    let base = ms.remove(0);
+                    let out = self.apply_pipe_op(Arc::new(base), name, vec![Val::List(ms.into_iter().map(|m| Val::Mesh(Arc::new(m))).collect())], kw, line)?;
+                    return Ok(Val::Mesh(Arc::new(out)));
+                }
                 let base = self.mesh_or_union(first, &ctx)?;
                 // `union([a, b, c])` / `add([a, b, c])`: the list is the whole operation.
                 if was_list && rest.is_empty() && kw.is_empty() && matches!(name, "add" | "union") {
@@ -3869,6 +3892,22 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Warn when an organic op's voxels are too coarse for its radius or were coarsened to fit.
+    fn organic_note(&mut self, ctx: &str, k: f64, res: f64, info: &sculta_core::organic::BlendInfo) {
+        if info.coarsened && res > 0.0 {
+            self.scene.push_warning(format!(
+                "{ctx}: res={res} needs too many voxels; used res={:.4} ({}x{}x{} grid)",
+                info.res, info.cells[0], info.cells[1], info.cells[2]
+            ));
+        }
+        if k > 0.0 && k < 2.0 * info.res {
+            self.scene.push_warning(format!(
+                "{ctx}: radius {k} is under two voxels (res={:.4}); pass a smaller res= for a visible fillet",
+                info.res
+            ));
+        }
+    }
+
     fn apply_pipe_op_inner(
         &mut self,
         mut mesh: PolyMesh,
@@ -4689,6 +4728,65 @@ impl<'a> Parser<'a> {
                     params.multiply = mv.as_bool(&ctx)?;
                 }
                 sculta_core::ops::op_vcolor(&mesh, &params).map_err(|e| format!("{ctx}: {e}"))
+            }
+            "blend" | "blend_cut" | "blend_intersect" => {
+                let operand = pos
+                    .first()
+                    .or_else(|| kw.get("other"))
+                    .ok_or(format!("{ctx}: missing the mesh to blend with"))?;
+                let others: Vec<PolyMesh> = match operand {
+                    Val::List(items) => mesh_list(items.clone(), &ctx)?,
+                    v => vec![v.as_mesh(&ctx)?],
+                };
+                if others.is_empty() {
+                    return Err(format!("{ctx}: nothing to blend with"));
+                }
+                let k = kw
+                    .get("k")
+                    .or_else(|| kw.get("radius"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                if !(k.is_finite() && k >= 0.0) {
+                    return Err(format!("{ctx}: k must be a blend radius >= 0 (got {k})"));
+                }
+                let res = kw.get("res").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
+                let mode = match op_name {
+                    "blend" => sculta_core::organic::BlendMode::Union,
+                    "blend_cut" => sculta_core::organic::BlendMode::Cut,
+                    _ => sculta_core::organic::BlendMode::Intersect,
+                };
+                let (out, info) = sculta_core::organic::blend(
+                    &mesh,
+                    &others,
+                    mode,
+                    k,
+                    res,
+                    sculta_core::organic::DEFAULT_MAX_CELLS,
+                    op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?;
+                self.organic_note(&ctx, k, res, &info);
+                Ok(out)
+            }
+            "offset" => {
+                let d = kw
+                    .get("d")
+                    .or_else(|| kw.get("dist"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing distance d"))?
+                    .as_num(&ctx)?;
+                let res = kw.get("res").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
+                let (out, info) = sculta_core::organic::offset(
+                    &mesh,
+                    d,
+                    res,
+                    sculta_core::organic::DEFAULT_MAX_CELLS,
+                    op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?;
+                self.organic_note(&ctx, d.abs(), res, &info);
+                Ok(out)
             }
             "remesh" => {
                 let vs = kw

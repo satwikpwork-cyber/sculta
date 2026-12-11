@@ -29,6 +29,7 @@ pub mod math;
 pub mod mesh;
 pub mod ops;
 pub mod primitives;
+pub mod organic;
 pub mod remesh;
 pub mod render;
 pub mod scene;
