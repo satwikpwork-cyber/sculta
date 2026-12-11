@@ -218,6 +218,8 @@ export class ScultaSession {
   markRendered(): void;
   /** Render a 1200x900 dimensioned SVG blueprint of all named scene parts combined. */
   exportSceneSvg(): string;
+  /** JewelCraft-style gem map SVG of the scene's gems (or one part's); view top|bottom|front|back|right|left|auto. */
+  exportGemMapSvg(opts?: { part?: string; view?: string }): string;
   /** Compute topological & spatial invariants for the current or named part. */
   invariants(part?: string): ScultaInvariants;
   /** Compile (lazily cached) geometric features (planes, bores/bosses, symmetry, wall thickness). */

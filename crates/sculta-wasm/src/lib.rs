@@ -785,6 +785,45 @@ pub extern "C" fn sculta_session_export_scene_svg(id: u32) -> u32 {
     })
 }
 
+/// JewelCraft-style gem map SVG of the scene's gems (or one part's), seen from `view`
+/// (`top|bottom|front|back|right|left`, anything else = along the gems' mean table direction).
+///
+/// # Safety
+///
+/// When `part_len > 0` / `view_len > 0`, the pointers must be valid for reads of that many bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sculta_session_gem_map_svg(
+    id: u32,
+    part_ptr: *const u8,
+    part_len: usize,
+    view_ptr: *const u8,
+    view_len: usize,
+) -> u32 {
+    // SAFETY: Caller upholds the `# Safety` contract for both pointer/length pairs.
+    let part = match unsafe { read_utf8(part_ptr, part_len) } {
+        Ok(p) => p,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
+    };
+    // SAFETY: as above.
+    let view = match unsafe { read_utf8(view_ptr, view_len) } {
+        Ok(v) => v,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
+    };
+    STATE.with(|st| {
+        let mut s = st.borrow_mut();
+        let Some(scene) = s.sessions.get_mut(&id) else {
+            return s.set_err(format!("invalid session id {id}"));
+        };
+        match sculta_core::jewel::report::scene_gem_map(scene, Some(part.as_str()), &view) {
+            Ok((svg, _, _)) => {
+                scene.mark_exported();
+                s.set_ok_str(svg)
+            }
+            Err(e) => s.set_err(e),
+        }
+    })
+}
+
 /// Return JSON invariants for the current (or named) part — useful for MCP `export` summaries.
 ///
 /// # Safety

@@ -121,7 +121,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
   - `uv`: `smooth(angle=35)`, `flat()`, `unwrap()`, `decimate(ratio=)`
   - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`
   - `scene`: multi-part `--scene` / `scene: true` exports across `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, `.svg`
-  - `jewel`: `gem("round", size=, stone=, ct=)` faceted gems (17 cuts, 18 stones, from JewelCraft), `gems()` carat table, `gem_overlap(gap=)` spacing check, `cutter(gems)`, `prongs(gems, n=)`, `microprongs(gems)`, `auto_prongs(gems)` settings, `distribute(gem, size_curve(size=7), n=)`, `relax(gems, surface=)`, `instance_faces(part, faces)` layout, `ring_size(size=)`, reports `weight(part, metal=)`, `ring_size(band)`, `design_report(metal=, ring=)`
+  - `jewel`: `gem("round", size=, stone=, ct=)` faceted gems (17 cuts, 18 stones, from JewelCraft), `gems()` carat table, `gem_overlap(gap=)` spacing check, `cutter(gems)`, `prongs(gems, n=)`, `microprongs(gems)`, `auto_prongs(gems)` settings, `distribute(gem, size_curve(size=7), n=)`, `relax(gems, surface=)`, `instance_faces(part, faces)` layout, `ring_size(size=)`, reports `weight(part, metal=)`, `ring_size(band)`, `design_report(metal=, ring=)`; export `ring.gemmap.svg` for a gem map
 
 ---
 

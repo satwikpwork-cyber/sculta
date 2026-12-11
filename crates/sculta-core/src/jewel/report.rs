@@ -582,6 +582,39 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Gem map of a scene's gems, or of one part's: the SVG, the number of gems and the view used.
+/// `view` is `top|bottom|front|back|right|left`; anything else (`auto`, `quad`, `iso`) looks down
+/// the gems' mean table direction.
+///
+/// # Errors
+/// Unknown part names, or no gems.
+pub fn scene_gem_map(
+    scene: &crate::Scene,
+    part: Option<&str>,
+    view: &str,
+) -> Result<(String, usize, MapView), String> {
+    let mut names = match part.filter(|p| !p.is_empty()) {
+        Some(n) => vec![n.to_string()],
+        None => scene.part_names(),
+    };
+    names.sort();
+    let mut gems = Vec::new();
+    for n in &names {
+        let m = scene.get_part(n).map_err(|e| e.to_string())?;
+        gems.extend_from_slice(m.gems());
+    }
+    if gems.is_empty() {
+        return Err("gem map: no gems in the scene (make them with gem())".into());
+    }
+    let map_view = MapView::parse(view).unwrap_or(MapView::Auto);
+    let mpu = scene.unit.meters_per_unit() * 1000.0;
+    Ok((
+        gem_map_svg(&gems, mpu, map_view, 1000),
+        gems.len(),
+        map_view,
+    ))
+}
+
 /// A gem map as SVG: each gem's outline seen from `view`, filled with one colour per gem kind
 /// (cut, size, stone), and a legend table below, like JewelCraft's Gem Map.
 #[must_use]

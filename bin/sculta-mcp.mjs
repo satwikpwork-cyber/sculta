@@ -74,7 +74,7 @@ function buildToolsSchema(specPipe) {
     },
     {
       name: "export",
-      description: "Export .glb/.step/.3mf/.stl/.obj/.svg/.blend/.png (PNGs return inline).",
+      description: "Export .glb/.step/.3mf/.stl/.obj/.svg/.blend/.png (PNGs return inline); *.gemmap.svg = jewelry gem map.",
       inputSchema: {
         type: "object",
         properties: {
@@ -268,6 +268,15 @@ async function exportSinglePath(session, p, { part, isScene, size, view }) {
     await mkdir(parent, { recursive: true });
   }
   const ext = extname(p).replace(/^\./, "").toLowerCase();
+  if (p.toLowerCase().endsWith(".gemmap.svg")) {
+    const t0 = performance.now();
+    const svg = session.exportGemMapSvg({ part: part || "", view });
+    await writeFile(p, svg, "utf-8");
+    const count = (svg.match(/<polygon/g) || []).length;
+    const known = ["top", "bottom", "front", "back", "right", "left"].includes(String(view).toLowerCase());
+    const ms = performance.now() - t0;
+    return [`OK drew gem map '${p}' (${count} gems, view ${known ? view : "auto"}) [${ms.toFixed(2)}ms]`, null];
+  }
   if (isScene) {
     const partsCount = Object.keys(session.inspect().parts ?? {}).length;
     if (ext === "png") {
@@ -332,8 +341,9 @@ async function exportSinglePath(session, p, { part, isScene, size, view }) {
   ];
 }
 
-function multiPartSingleExportNote(session, part, isScene) {
-  if (isScene || part) return null;
+function multiPartSingleExportNote(session, part, isScene, paths = []) {
+  // Gem maps always cover every gem in the scene unless a part is named.
+  if (isScene || part || (paths.length > 0 && paths.every((p) => p.toLowerCase().endsWith(".gemmap.svg")))) return null;
   const sync = session.syncStatus();
   const count = Number(sync.parts ?? 0);
   if (count <= 1) return null;
@@ -402,7 +412,7 @@ async function handleToolCall(engine, session, name, args) {
           return [true, lines.join("\n"), []];
         }
       }
-      const note = multiPartSingleExportNote(session, part, isScene);
+      const note = multiPartSingleExportNote(session, part, isScene, outPaths);
       if (note) lines.push(note);
       const helperNote = consumedHelperExportNote(session, isScene);
       if (helperNote) lines.push(helperNote);
@@ -445,7 +455,7 @@ async function handleToolCall(engine, session, name, args) {
         lines.push(msg);
         if (pngBytes) pngs.push(pngBytes);
       }
-      const note = multiPartSingleExportNote(session, part, isScene);
+      const note = multiPartSingleExportNote(session, part, isScene, paths);
       if (note) lines.push(note);
       const helperNote = consumedHelperExportNote(session, isScene);
       if (helperNote) lines.push(helperNote);

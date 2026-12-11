@@ -94,7 +94,7 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)` |
 | `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
-| `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check, settings `cutter()`, `prongs()`, `microprongs()`, `auto_prongs()`; layout `distribute()` along a path, `size_curve()`, `ring_size()`, `curve_length()`, `relax()`, `instance_faces()`; reports `weight()`, `ring_size(band)`, `design_report()` and the CLI `--gem-map`; gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
+| `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check, settings `cutter()`, `prongs()`, `microprongs()`, `auto_prongs()`; layout `distribute()` along a path, `size_curve()`, `ring_size()`, `curve_length()`, `relax()`, `instance_faces()`; reports `weight()`, `ring_size(band)`, `design_report()` and the gem map (CLI `--gem-map`, MCP `*.gemmap.svg`); gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
 
 ## Jewelry gems
 
@@ -197,6 +197,8 @@ design_report(metal="platinum 950", ring=band)   # 2.56 g, 123.67 mm³, ring siz
 | `design_report(metal="yellow gold 14k", density=, ring=part, parts=[...], json=false)` | JewelCraft's design report: gem table, warnings (gems closer than 0.1 mm, unknown cuts or stones), weight of each metal part and the total, ring size of `ring`, and the piece's overall dimensions. Returns the total grams. `json=true` adds the report as JSON laid out like JewelCraft's `Design Report.json`. |
 
 `sculta eval --gem-map map.svg` writes a gem map: every gem's outline seen from `--gem-map-view` (`auto` looks down the gems' mean table direction; also `top`, `bottom`, `front`, `back`, `right`, `left`), filled with one colour per cut, size and stone from JewelCraft's default palette, and a legend with quantities.
+
+Over MCP (native `sculta-mcp` and the npm/WASM server alike), any `eval` `out` or `export` path ending in `.gemmap.svg` writes the same gem map: every gem in the scene, or only `part`'s, seen from `view` (`top`, `bottom`, `front`, `back`, `right` or `left`; `quad`/`iso` look down the gems' mean table direction). For example, `eval({ code, out: ["ring.gemmap.svg"], view: "top" })`.
 
 `crates/sculta-lang/tests/jewel_gems.rs` rebuilds the scene of JewelCraft's own design report test and gets the same gem table, 0.93 g of gold, 0.62 g of silver, 60 mm³ and US 4.5.
 

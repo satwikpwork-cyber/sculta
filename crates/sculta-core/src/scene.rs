@@ -2162,6 +2162,10 @@ impl Scene {
         let total_objs = total_parts + self.instances.len();
         for &(name, entry) in &active_parts {
             lint_part_invariants(name, &entry.inv, total_objs, opts, &mut findings);
+            // A pavé of stones is one part with a shell per stone: not a floating shell.
+            if entry.inv.components > 1 && entry.mesh.gems().len() >= entry.inv.components {
+                findings.retain(|f| !(f.part == *name && f.code == "FLOATING_SHELL"));
+            }
             if entry.inv.is_valid_solid() {
                 if entry.overlap_check() == OverlapCheck::Overlap {
                     findings.push(LintFinding {
