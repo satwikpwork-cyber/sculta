@@ -94,6 +94,30 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)` |
 | `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
+| `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check; gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
+
+## Jewelry gems
+
+Ported from the [JewelCraft](https://github.com/mrachinskiy/jewelcraft) Blender add-on (GPL-3.0-or-later). The 17 cut meshes are JewelCraft's own gem assets, and carats use its formula, so `gems()` totals match a JewelCraft design report for the same stones. Model in millimetres (`units("mm")`); `gem()` warns when the scene unit is anything else.
+
+```sculta
+units("mm")
+center = gem("round", ct=0.5, z0=10.3)                       # round diamond sized by carats (5.15 mm)
+sides = gem("oval", stone="ruby", w=3, l=4.5, at=[(-4.2, 0, 9.5), (4.2, 0, 9.5)])
+pave = gem("round", 1.3, at=[(i * 1.45, 6, 9) for i in range(5)])
+gems()                 # table: stone, cut, size, qty, ct each, ct total; returns total ct
+gem_overlap(gap=0.1)   # gem pairs closer than 0.1 mm at the girdle; returns the pair count
+```
+
+| Call | Meaning |
+| --- | --- |
+| `gem(cut="round", size=1.0, stone="diamond", w=, l=, h=, ct=)` | Faceted gem, girdle centre at the origin, table facing +Z, stone-coloured material. `size` scales uniformly (diameter for round cuts, length for the others); `w` / `l` / `h` set width (X), length (Y) and total depth (Z). `ct=` sizes a round diamond from its carat weight. Takes `at=`, `rot=`, `z0=`. |
+| `gems()` / `gems(part)` | Groups the scene's (or one part's) gems by stone, cut and size and prints quantities and carats. Returns the total carats. |
+| `gem_overlap(gap=0.0)` / `gem_overlap(part, gap=)` | Lists gem pairs whose girdles are closer than `gap` mm (negative gaps overlap). Returns the number of pairs. |
+
+Cuts: `round oval cushion pear marquise princess baguette square emerald asscher radiant flanders octagon heart trillion trilliant triangle`. Stones: `diamond alexandrite amethyst aquamarine citrine cubic_zirconia emerald garnet morganite peridot quartz ruby sapphire spinel tanzanite topaz tourmaline zircon`.
+
+Each gem's cut, stone and frame stay attached to the mesh through `move`, `rot`, `scale`, batch `at=[...]`, `mirror` and `add()`, so a pavé strip built as one part still counts every stone.
 
 ## Invariant metrics (`MeshInvariants`)
 

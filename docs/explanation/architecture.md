@@ -83,7 +83,7 @@ flowchart LR
   AGENT["Coding Agent"] --> EVAL["eval(code, strict=true)"]
   AGENT --> INSP["inspect(topic?)"]
   AGENT --> TX["tx(checkpoint | rollback | undo | reset)"]
-  INSP -. "0-tok preload" .-> TOPICS["Topic Specs (deform, curves, uv, remesh, scene)"]
+  INSP -. "0-tok preload" .-> TOPICS["Topic Specs (deform, curves, uv, remesh, scene, jewel)"]
   EVAL --> STATE["In-Memory Scene (Arc CoW)"]
   INSP --> STATE
   TX --> STATE

@@ -168,7 +168,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -183,6 +183,9 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "decal_anchor" | "anchor" => Some("decal_anchor(name, size=(w,h[,d]), at=(x,y,z), normal=(0,0,1), up=(0,1,0), mode=)"),
         "vcolor" | "bake_color" => Some("vcolor(color=(r,g,b), low=, high=, axis=z, sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
+        "gem" => Some("gem(\"round\", size=1.0, stone=\"diamond\", w=, l=, h=, ct=)"),
+        "gems" => Some("gems() or gems(part)"),
+        "gem_overlap" => Some("gem_overlap(gap=0.0) or gem_overlap(part, gap=)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load_scene" => Some("load_scene(\"path.glb\", yup=)"),
@@ -237,7 +240,15 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Pass `scene: true` to MCP `export` (or `--scene` in `sculta eval` / `sculta render` / `sculta draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
+        "jewel" | "jewelry" | "gems" => Ok(
+            "Sculta-Pipe // Jewelry (ported from JewelCraft; start with units(\"mm\")):\n\
+             - `gem(\"round\", size=1.5, stone=\"diamond\", w=, l=, h=, ct=)` — faceted gem, girdle at origin, table +Z, stone-colored. Cuts: round oval cushion pear marquise princess baguette square emerald asscher radiant flanders octagon heart trillion trilliant triangle. Stones: diamond ruby sapphire emerald amethyst aquamarine citrine cubic_zirconia garnet morganite peridot quartz spinel tanzanite topaz tourmaline zircon alexandrite. `size` scales uniformly (diameter of round, length of others); `w`/`l`/`h` set width/length/depth; `ct=` sizes a round diamond by carats.\n\
+             - Gems keep their identity through move/rot/scale, `at=[...]` batches and `add()`, so `pave = gem(\"round\", 1.3, at=[...])` is one part holding many stones.\n\
+             - `gems()` / `gems(part)` — JewelCraft-style table (stone, cut, size, qty, carats); returns total ct.\n\
+             - `gem_overlap(gap=0.1)` / `gem_overlap(part, gap=)` — lists gem pairs closer than `gap` mm at the girdle (negative = overlapping); returns the pair count.\n\
+             - Gems export in glTF node `extras.sculta.gems` (cut, stone, size_mm, ct, origin)."
+        ),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, jewel)")),
     }
 }
 

@@ -223,6 +223,9 @@ pub struct MeshRenderMeta {
     pub tangent_mode: Option<TangentMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decal_anchors: Vec<DecalAnchor>,
+    /// Gemstones carried by this mesh (see [`crate::jewel`]); they follow its transforms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gems: Vec<crate::jewel::GemInstance>,
 }
 /// Tangent-frame generation policy for glTF 2.0 `TANGENT` (`VEC4`) export.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -653,7 +656,7 @@ impl PolyMesh {
             None => {
                 if let Some(ref mut meta) = self.render_meta {
                     meta.tangent_mode = None;
-                    if meta.decal_anchors.is_empty() {
+                    if meta.decal_anchors.is_empty() && meta.gems.is_empty() {
                         self.render_meta = None;
                     }
                 }
@@ -703,6 +706,21 @@ impl PolyMesh {
     }
 
     /// Attach or replace a named [`DecalAnchor`] on this mesh.
+    /// Gemstones carried by this mesh.
+    #[inline]
+    #[must_use]
+    pub fn gems(&self) -> &[crate::jewel::GemInstance] {
+        self.render_meta.as_ref().map_or(&[], |m| m.gems.as_slice())
+    }
+
+    /// Attach a gemstone record (it then follows this mesh's transforms, appends and unions).
+    pub fn add_gem(&mut self, gem: crate::jewel::GemInstance) {
+        self.render_meta
+            .get_or_insert_with(|| Box::new(MeshRenderMeta::default()))
+            .gems
+            .push(gem);
+    }
+
     pub fn add_decal_anchor(&mut self, anchor: DecalAnchor) {
         let anchors = &mut self
             .render_meta
@@ -1523,6 +1541,9 @@ impl PolyMesh {
             for a in &mut meta.decal_anchors {
                 *a = a.translated(delta);
             }
+            for g in &mut meta.gems {
+                *g = g.translated(delta);
+            }
         }
         if had_mf && self.verts.iter().all(|v| v.is_finite()) {
             self.add_certificates(false, true);
@@ -1583,6 +1604,9 @@ impl PolyMesh {
             for a in &mut meta.decal_anchors {
                 *a = a.scaled(s);
             }
+            for g in &mut meta.gems {
+                *g = g.scaled(s);
+            }
         }
     }
 
@@ -1609,6 +1633,9 @@ impl PolyMesh {
             }
             for a in &mut meta.decal_anchors {
                 *a = a.rotated_mat3(&m);
+            }
+            for g in &mut meta.gems {
+                *g = g.rotated_mat3(&m);
             }
         }
         if had_mf && self.verts.iter().all(|v| v.is_finite()) {
@@ -1795,6 +1822,9 @@ impl PolyMesh {
         }
         for anchor in other.decal_anchors() {
             self.add_decal_anchor(anchor.clone());
+        }
+        for gem in other.gems() {
+            self.add_gem(gem.clone());
         }
     }
 

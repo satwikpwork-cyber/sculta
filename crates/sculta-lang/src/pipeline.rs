@@ -591,6 +591,9 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "sweep" => 2,
         "text3d" | "text" => 3,
         "gear" => 5,
+        "gem" => 3,
+        "gems" => 1,
+        "gem_overlap" => 2,
         "load_scene" | "load_solid" => 2,
         "load" | "import" => 2,
         "pivot" => 2,
@@ -697,6 +700,9 @@ const CALL_NAMES: &[&str] = &[
     "text3d",
     "text",
     "gear",
+    "gem",
+    "gems",
+    "gem_overlap",
     "load",
     "import",
     "load_scene",
@@ -896,6 +902,9 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
         "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
         "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
+        "gem" => &["cut", "size", "stone", "w", "width", "l", "length", "h", "depth", "ct", "rot", "rotate", "at", "center", "z0"],
+        "gems" => &["part", "p"],
+        "gem_overlap" => &["part", "p", "gap"],
         "load_scene" | "load_solid" => &["path", "yup"],
         "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
         "pivot" => &["mode", "at"],
@@ -994,6 +1003,7 @@ struct Parser<'a> {
     consumed_reads: Vec<String>,
     refined_reads: Vec<String>,
     invariant_err: Option<crate::LangError>,
+    gem_unit_warned: bool,
 }
 
 #[inline]
@@ -2156,6 +2166,55 @@ impl<'a> Parser<'a> {
                 self.scene.push_note(rep.summary(a_name, b_name));
                 return Ok(Val::Num(rep.min_distance));
             }
+            "gems" | "gem_overlap" => {
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                let part_arg = pos
+                    .first()
+                    .map(|v| (v, arg_names.pos.first().and_then(|o| o.as_deref())))
+                    .or_else(|| {
+                        kw.get("part")
+                            .map(|v| (v, arg_names.kw.get("part").map(String::as_str)))
+                    })
+                    .or_else(|| kw.get("p").map(|v| (v, arg_names.kw.get("p").map(String::as_str))));
+                let (gems, label) = if let Some((v, n)) = part_arg {
+                    (v.as_mesh(&ctx)?.gems().to_vec(), n.unwrap_or("part").to_string())
+                } else {
+                    let mut all = Vec::new();
+                    for part in self.scene.part_names() {
+                        if let Ok(m) = self.scene.get_part(&part) {
+                            all.extend_from_slice(m.gems());
+                        }
+                    }
+                    (all, "scene".to_string())
+                };
+                if name == "gems" {
+                    let rows = sculta_core::jewel::gem_table(&gems, mpu);
+                    self.scene
+                        .push_note(sculta_core::jewel::gem_table_summary(&label, &rows));
+                    let total: f64 = rows.iter().map(|r| r.ct_sum).sum();
+                    return Ok(Val::Num((total * 1000.0).round() / 1000.0));
+                }
+                // Gap threshold in mm, like JewelCraft's spacing overlay (0 = touching counts as OK).
+                let gap_mm = get_num_any(1, &["gap"], Some(0.0))?;
+                let pairs = sculta_core::jewel::gem_overlaps(&gems, gap_mm / mpu);
+                let mut note = format!(
+                    "gem_overlap({label}, gap={gap_mm}mm): {} pair(s) closer than {gap_mm} mm among {} gem(s)",
+                    pairs.len(),
+                    gems.len()
+                );
+                for (i, j, gap) in pairs.iter().take(12) {
+                    let (a, b) = (&gems[*i], &gems[*j]);
+                    note.push_str(&format!(
+                        "\n  #{i} at ({:.2},{:.2},{:.2}) ~ #{j} at ({:.2},{:.2},{:.2}): gap {:.3} mm",
+                        a.origin.x, a.origin.y, a.origin.z, b.origin.x, b.origin.y, b.origin.z, gap * mpu
+                    ));
+                }
+                if pairs.len() > 12 {
+                    note.push_str(&format!("\n  ... {} more", pairs.len() - 12));
+                }
+                self.scene.push_note(note);
+                return Ok(Val::Num(pairs.len() as f64));
+            }
             "section" => {
                 let (m, part_name) = if let Some(v) = pos.first() {
                     (
@@ -2862,6 +2921,59 @@ impl<'a> Parser<'a> {
                 let pa = get_num_any(3, &["pressure_angle", "pa"], Some(20.0))?;
                 let bore = get_num_any(4, &["bore", "bore_r"], Some(0.0))?;
                 sculta_core::primitives::make_gear(teeth, module, h, pa, bore, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "gem" => {
+                let cut_name = kw
+                    .get("cut")
+                    .or_else(|| pos.first())
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("round");
+                let stone_name = kw
+                    .get("stone")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("diamond");
+                let opt = |keys: &[&str]| -> Result<Option<f64>, String> {
+                    keys.iter()
+                        .find_map(|k| kw.get(*k))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()
+                };
+                let mut size = sculta_core::jewel::GemSize {
+                    size: match kw.get("size").or_else(|| pos.get(1)) {
+                        Some(v) => Some(v.as_num(&ctx)?),
+                        None => None,
+                    },
+                    w: opt(&["w", "width"])?,
+                    l: opt(&["l", "length"])?,
+                    h: opt(&["h", "depth"])?,
+                };
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                if let Some(ct) = opt(&["ct"])? {
+                    let is_round_diamond = sculta_core::jewel::cut(cut_name).is_some_and(|c| c.key == "ROUND")
+                        && sculta_core::jewel::stone(stone_name).is_some_and(|s| s.key == "DIAMOND");
+                    if !is_round_diamond {
+                        return Err(format!("{ctx}: ct= sizing is for round diamonds only; give size= instead"));
+                    }
+                    if size.size.is_some() {
+                        return Err(format!("{ctx}: give either size= or ct=, not both"));
+                    }
+                    if !(ct.is_finite() && ct > 0.0) {
+                        return Err(format!("{ctx}: ct must be positive"));
+                    }
+                    size.size = Some(sculta_core::jewel::round_diamond_ct_to_mm(ct) / mpu);
+                }
+                if (mpu - 1.0).abs() > 1e-9 && !self.gem_unit_warned {
+                    self.gem_unit_warned = true;
+                    self.scene.push_warning(format!(
+                        "gem: sizes are in model units ({}); jewelry is usually modeled with units(\"mm\") first",
+                        self.scene.unit.symbol()
+                    ));
+                }
+                sculta_core::jewel::make_gem(cut_name, stone_name, size, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
             "load_scene" | "load_solid" => {
@@ -4123,6 +4235,7 @@ pub fn eval_pipe_typed(scene: &mut Scene, src: &str) -> Result<(), crate::LangEr
         consumed_reads: Vec::new(),
         refined_reads: Vec::new(),
         invariant_err: None,
+        gem_unit_warned: false,
     };
     p.run().map_err(|msg| {
         p.invariant_err
