@@ -119,7 +119,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
   - `deform`: `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"|"twist"|"taper"|"curve"|"lattice", ...)`
   - `curves`: `bezier([...])`, `nurbs([...])`, `sweep(profile2d, path3d, scale_end=, twist=)`
   - `uv`: `smooth(angle=35)`, `flat()`, `unwrap()`, `decimate(ratio=)`
-  - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`
+  - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`; organic `a | blend(b, k=0.5, res=)` / `blend([a, b, c], k=)` smooth union (fillet radius k), `blend_cut`, `blend_intersect`, `offset(d)` grow/shrink (always watertight; res about k/4)
   - `scene`: multi-part `--scene` / `scene: true` exports across `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, `.svg`
   - `jewel`: `gem("round", size=, stone=, ct=)` faceted gems (17 cuts, 18 stones, from JewelCraft), `gems()` carat table, `gem_overlap(gap=)` spacing check, `cutter(gems)`, `prongs(gems, n=)`, `microprongs(gems)`, `auto_prongs(gems)` settings, `distribute(gem, size_curve(size=7), n=)`, `relax(gems, surface=)`, `instance_faces(part, faces)` layout, `ring_size(size=)`, reports `weight(part, metal=)`, `ring_size(band)`, `design_report(metal=, ring=)`; export `ring.gemmap.svg` for a gem map. Gems already carry IOR, transmission and dispersion in `.glb`; use `mat(metal=)` on metal parts, then `tools/render/render_jewelry.py` renders sparkle in Blender Cycles
 

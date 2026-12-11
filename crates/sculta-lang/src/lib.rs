@@ -168,7 +168,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,ior=1.5,dispersion=0,thickness=0,double_sided=false,metal=,stone=) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load,blend,blend_cut,blend_intersect,offset) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -199,6 +199,8 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "microprongs" | "microprong" => Some("microprongs(gems, side=true, between=true, closed=false, side_w=, side_h=, wedge=, between_w=, between_h=, tilt=, bevel_bottom=50, path=, channel=true, channel_d=)"),
         "auto_prongs" => Some("auto_prongs(gems, size=0.4, height=0.2, gap=0.6, max_gap=0.5, merge=0.3, uniformity=0.5)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
+        "blend" | "blend_cut" | "blend_intersect" => Some("a | blend(b or [b, c], k=0.5, res=) or blend([a, b, c], k=); blend_cut / blend_intersect the same"),
+        "offset" => Some("offset(d, res=)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load_scene" => Some("load_scene(\"path.glb\", yup=)"),
         "load_solid" => Some("load_solid(\"path.glb\", yup=)"),
@@ -239,6 +241,11 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Sculta-Pipe // Remesh, Bisect & Import:\n\
              - `remesh(voxel_size=0.0)` — Surface Nets voxel remesh (0 = auto diag/28; heals dirty/multi-shell meshes to watertight)\n\
              - `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)` — exact watertight half-space plane cut + planar cap\n\
+             Organic (signed distance fields, Surface Nets; always watertight):\n\
+             - `a | blend(b, k=0.5, res=)` / `blend([a, b, c], k=)` — smooth union: joins grow a fillet of radius ~k (leaves on a stem, melted settings, flowing shanks). k=0 is a voxelized hard union.\n\
+             - `a | blend_cut(b, k=)` — carve b out with rounded edges; `a | blend_intersect(b, k=)` — keep the overlap, rounded.\n\
+             - `offset(d, res=)` — grow (d>0, rounds every edge) or shrink (d<0) a solid by d.\n\
+             - `res=` voxel size (0 = auto, diagonal/160; capped at 8M voxels): use about k/4 or finer for a visible fillet; blends output dense meshes, so blend first, then cut gem seats.\n\
              - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in sculta-server)\n\
              - `features(part)` — compile & cache compact CAD facts (planes, bores/bosses, symmetry, wall thickness)"
         ),

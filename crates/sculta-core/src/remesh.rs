@@ -166,109 +166,7 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         }
     }
 
-    // Eliminate all non-manifold 2x2 edge-pinch checkerboards and 2x2x2 vertex-pinches.
-    // By planar graph duality on the cube Q_3, a Surface Nets cell produces a single manifold
-    // disk neighborhood (0 non-manifold edges, 0 pinch vertices) iff both the inside corners
-    // (`mask`) and outside corners (`!mask`) are 6-connected in Q_3.
-    const fn is_connected_q3(sub: u8) -> bool {
-        if sub == 0 {
-            return true;
-        }
-        let start = sub.trailing_zeros() as u8;
-        let mut vis = 1u8 << start;
-        let mut frontier = vis;
-        while frontier != 0 {
-            let mut next = 0u8;
-            let mut f = frontier;
-            while f != 0 {
-                let c = f.trailing_zeros() as u8;
-                f &= f - 1;
-                next |= (1u8 << (c ^ 1)) | (1u8 << (c ^ 2)) | (1u8 << (c ^ 4));
-            }
-            frontier = next & sub & !vis;
-            vis |= frontier;
-        }
-        vis == sub
-    }
-    const MANIFOLD_MASK: [bool; 256] = {
-        let mut tbl = [false; 256];
-        let mut m = 0usize;
-        while m < 256 {
-            let b = m as u8;
-            tbl[m] = b == 0 || b == 255 || (is_connected_q3(b) && is_connected_q3(!b));
-            m += 1;
-        }
-        tbl
-    };
-
-    // Monotone interior-only (`false -> true`) repair guarantees termination and keeps the
-    // outer padding layer (`0` and `n-1`) strictly `false` (preserving B=0).
-    let max_passes = (nx + ny + nz).max(64);
-    for _pass in 0..max_passes {
-        let mut changed = false;
-        for z in 0..(nz - 1) {
-            let z0_in = z >= 1 && z <= nz - 2;
-            let z1_in = z < nz - 2;
-            for y in 0..(ny - 1) {
-                let y0_in = y >= 1 && y <= ny - 2;
-                let y1_in = y < ny - 2;
-                for x in 0..(nx - 1) {
-                    let mut mask = 0u8;
-                    if inside[idx3(x, y, z)] { mask |= 1; }
-                    if inside[idx3(x + 1, y, z)] { mask |= 2; }
-                    if inside[idx3(x, y + 1, z)] { mask |= 4; }
-                    if inside[idx3(x + 1, y + 1, z)] { mask |= 8; }
-                    if inside[idx3(x, y, z + 1)] { mask |= 16; }
-                    if inside[idx3(x + 1, y, z + 1)] { mask |= 32; }
-                    if inside[idx3(x, y + 1, z + 1)] { mask |= 64; }
-                    if inside[idx3(x + 1, y + 1, z + 1)] { mask |= 128; }
-                    if MANIFOLD_MASK[mask as usize] {
-                        continue;
-                    }
-                    let x0_in = x >= 1 && x <= nx - 2;
-                    let x1_in = x < nx - 2;
-                    let mut interior = 0u8;
-                    if x0_in && y0_in && z0_in { interior |= 1; }
-                    if x1_in && y0_in && z0_in { interior |= 2; }
-                    if x0_in && y1_in && z0_in { interior |= 4; }
-                    if x1_in && y1_in && z0_in { interior |= 8; }
-                    if x0_in && y0_in && z1_in { interior |= 16; }
-                    if x1_in && y0_in && z1_in { interior |= 32; }
-                    if x0_in && y1_in && z1_in { interior |= 64; }
-                    if x1_in && y1_in && z1_in { interior |= 128; }
-                    let avail = interior & !mask;
-                    let mut best_add = avail;
-                    let mut best_cnt = avail.count_ones() + 1;
-                    let mut sub = avail;
-                    while sub != 0 {
-                        let cnt = sub.count_ones();
-                        if cnt <= best_cnt
-                            && MANIFOLD_MASK[(mask | sub) as usize]
-                            && (cnt < best_cnt || sub < best_add)
-                        {
-                            best_cnt = cnt;
-                            best_add = sub;
-                        }
-                        sub = (sub - 1) & avail;
-                    }
-                    if best_add != 0 {
-                        if best_add & 1 != 0 { inside[idx3(x, y, z)] = true; }
-                        if best_add & 2 != 0 { inside[idx3(x + 1, y, z)] = true; }
-                        if best_add & 4 != 0 { inside[idx3(x, y + 1, z)] = true; }
-                        if best_add & 8 != 0 { inside[idx3(x + 1, y + 1, z)] = true; }
-                        if best_add & 16 != 0 { inside[idx3(x, y, z + 1)] = true; }
-                        if best_add & 32 != 0 { inside[idx3(x + 1, y, z + 1)] = true; }
-                        if best_add & 64 != 0 { inside[idx3(x, y + 1, z + 1)] = true; }
-                        if best_add & 128 != 0 { inside[idx3(x + 1, y + 1, z + 1)] = true; }
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    repair_manifold(&mut inside, nx, ny, nz);
 
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
@@ -381,55 +279,7 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         }
     }
 
-    for z in 1..(nz - 1) {
-        for y in 1..(ny - 1) {
-            for x in 1..(nx - 1) {
-                let s0 = inside[idx3(x, y, z)];
-                if x + 1 < nx && s0 != inside[idx3(x + 1, y, z)] {
-                    let v00 = cell_vert[idx3(x, y - 1, z - 1)];
-                    let v10 = cell_vert[idx3(x, y, z - 1)];
-                    let v11 = cell_vert[idx3(x, y, z)];
-                    let v01 = cell_vert[idx3(x, y - 1, z)];
-                    if v00 != u32::MAX && v10 != u32::MAX && v11 != u32::MAX && v01 != u32::MAX {
-                        let q = if s0 {
-                            smallvec![v00 as usize, v10 as usize, v11 as usize, v01 as usize]
-                        } else {
-                            smallvec![v00 as usize, v01 as usize, v11 as usize, v10 as usize]
-                        };
-                        out.add_face(q, op_id, Some("remesh"));
-                    }
-                }
-                if y + 1 < ny && s0 != inside[idx3(x, y + 1, z)] {
-                    let v00 = cell_vert[idx3(x - 1, y, z - 1)];
-                    let v01 = cell_vert[idx3(x - 1, y, z)];
-                    let v11 = cell_vert[idx3(x, y, z)];
-                    let v10 = cell_vert[idx3(x, y, z - 1)];
-                    if v00 != u32::MAX && v10 != u32::MAX && v11 != u32::MAX && v01 != u32::MAX {
-                        let q = if s0 {
-                            smallvec![v00 as usize, v01 as usize, v11 as usize, v10 as usize]
-                        } else {
-                            smallvec![v00 as usize, v10 as usize, v11 as usize, v01 as usize]
-                        };
-                        out.add_face(q, op_id, Some("remesh"));
-                    }
-                }
-                if z + 1 < nz && s0 != inside[idx3(x, y, z + 1)] {
-                    let v00 = cell_vert[idx3(x - 1, y - 1, z)];
-                    let v10 = cell_vert[idx3(x, y - 1, z)];
-                    let v11 = cell_vert[idx3(x, y, z)];
-                    let v01 = cell_vert[idx3(x - 1, y, z)];
-                    if v00 != u32::MAX && v10 != u32::MAX && v11 != u32::MAX && v01 != u32::MAX {
-                        let q = if s0 {
-                            smallvec![v00 as usize, v10 as usize, v11 as usize, v01 as usize]
-                        } else {
-                            smallvec![v00 as usize, v01 as usize, v11 as usize, v10 as usize]
-                        };
-                        out.add_face(q, op_id, Some("remesh"));
-                    }
-                }
-            }
-        }
-    }
+    emit_quads(&mut out, &inside, &cell_vert, nx, ny, nz, op_id, "remesh");
 
     if out.faces.is_empty() {
         return Err("remesh produced empty surface (voxel_size may be too large)".into());
@@ -499,6 +349,182 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         }
     }
     Ok(out)
+}
+
+/// Make the `inside` voxel mask Surface-Nets manifold: eliminate 2x2 edge-pinch checkerboards and
+/// 2x2x2 vertex pinches by monotonically adding interior voxels. The outer padding layer stays
+/// `false`.
+pub(crate) fn repair_manifold(inside: &mut [bool], nx: usize, ny: usize, nz: usize) {
+    let idx3 = |x: usize, y: usize, z: usize| -> usize { (z * ny + y) * nx + x };
+    // By planar graph duality on the cube Q_3, a Surface Nets cell produces a single manifold
+    // disk neighborhood (0 non-manifold edges, 0 pinch vertices) iff both the inside corners
+    // (`mask`) and outside corners (`!mask`) are 6-connected in Q_3.
+    const fn is_connected_q3(sub: u8) -> bool {
+        if sub == 0 {
+            return true;
+        }
+        let start = sub.trailing_zeros() as u8;
+        let mut vis = 1u8 << start;
+        let mut frontier = vis;
+        while frontier != 0 {
+            let mut next = 0u8;
+            let mut f = frontier;
+            while f != 0 {
+                let c = f.trailing_zeros() as u8;
+                f &= f - 1;
+                next |= (1u8 << (c ^ 1)) | (1u8 << (c ^ 2)) | (1u8 << (c ^ 4));
+            }
+            frontier = next & sub & !vis;
+            vis |= frontier;
+        }
+        vis == sub
+    }
+    const MANIFOLD_MASK: [bool; 256] = {
+        let mut tbl = [false; 256];
+        let mut m = 0usize;
+        while m < 256 {
+            let b = m as u8;
+            tbl[m] = b == 0 || b == 255 || (is_connected_q3(b) && is_connected_q3(!b));
+            m += 1;
+        }
+        tbl
+    };
+
+    // Monotone interior-only (`false -> true`) repair guarantees termination and keeps the
+    // outer padding layer (`0` and `n-1`) strictly `false` (preserving B=0).
+    let max_passes = (nx + ny + nz).max(64);
+    for _pass in 0..max_passes {
+        let mut changed = false;
+        for z in 0..(nz - 1) {
+            let z0_in = z >= 1 && z <= nz - 2;
+            let z1_in = z < nz - 2;
+            for y in 0..(ny - 1) {
+                let y0_in = y >= 1 && y <= ny - 2;
+                let y1_in = y < ny - 2;
+                for x in 0..(nx - 1) {
+                    let mut mask = 0u8;
+                    if inside[idx3(x, y, z)] { mask |= 1; }
+                    if inside[idx3(x + 1, y, z)] { mask |= 2; }
+                    if inside[idx3(x, y + 1, z)] { mask |= 4; }
+                    if inside[idx3(x + 1, y + 1, z)] { mask |= 8; }
+                    if inside[idx3(x, y, z + 1)] { mask |= 16; }
+                    if inside[idx3(x + 1, y, z + 1)] { mask |= 32; }
+                    if inside[idx3(x, y + 1, z + 1)] { mask |= 64; }
+                    if inside[idx3(x + 1, y + 1, z + 1)] { mask |= 128; }
+                    if MANIFOLD_MASK[mask as usize] {
+                        continue;
+                    }
+                    let x0_in = x >= 1 && x <= nx - 2;
+                    let x1_in = x < nx - 2;
+                    let mut interior = 0u8;
+                    if x0_in && y0_in && z0_in { interior |= 1; }
+                    if x1_in && y0_in && z0_in { interior |= 2; }
+                    if x0_in && y1_in && z0_in { interior |= 4; }
+                    if x1_in && y1_in && z0_in { interior |= 8; }
+                    if x0_in && y0_in && z1_in { interior |= 16; }
+                    if x1_in && y0_in && z1_in { interior |= 32; }
+                    if x0_in && y1_in && z1_in { interior |= 64; }
+                    if x1_in && y1_in && z1_in { interior |= 128; }
+                    let avail = interior & !mask;
+                    let mut best_add = avail;
+                    let mut best_cnt = avail.count_ones() + 1;
+                    let mut sub = avail;
+                    while sub != 0 {
+                        let cnt = sub.count_ones();
+                        if cnt <= best_cnt
+                            && MANIFOLD_MASK[(mask | sub) as usize]
+                            && (cnt < best_cnt || sub < best_add)
+                        {
+                            best_cnt = cnt;
+                            best_add = sub;
+                        }
+                        sub = (sub - 1) & avail;
+                    }
+                    if best_add != 0 {
+                        if best_add & 1 != 0 { inside[idx3(x, y, z)] = true; }
+                        if best_add & 2 != 0 { inside[idx3(x + 1, y, z)] = true; }
+                        if best_add & 4 != 0 { inside[idx3(x, y + 1, z)] = true; }
+                        if best_add & 8 != 0 { inside[idx3(x + 1, y + 1, z)] = true; }
+                        if best_add & 16 != 0 { inside[idx3(x, y, z + 1)] = true; }
+                        if best_add & 32 != 0 { inside[idx3(x + 1, y, z + 1)] = true; }
+                        if best_add & 64 != 0 { inside[idx3(x, y + 1, z + 1)] = true; }
+                        if best_add & 128 != 0 { inside[idx3(x + 1, y + 1, z + 1)] = true; }
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+}
+
+/// Emit Surface Nets quads between `inside` voxels and their `+x`/`+y`/`+z` neighbours, joining
+/// the per-cell vertices in `cell_vert` (`u32::MAX` = none).
+#[expect(clippy::too_many_arguments, reason = "internal grid helper shared by remesh and organic")]
+pub(crate) fn emit_quads(
+    out: &mut PolyMesh,
+    inside: &[bool],
+    cell_vert: &[u32],
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    op_id: u32,
+    tag: &str,
+) {
+    let idx3 = |x: usize, y: usize, z: usize| -> usize { (z * ny + y) * nx + x };
+    for z in 1..(nz - 1) {
+        for y in 1..(ny - 1) {
+            for x in 1..(nx - 1) {
+                let s0 = inside[idx3(x, y, z)];
+                if x + 1 < nx && s0 != inside[idx3(x + 1, y, z)] {
+                    let v00 = cell_vert[idx3(x, y - 1, z - 1)];
+                    let v10 = cell_vert[idx3(x, y, z - 1)];
+                    let v11 = cell_vert[idx3(x, y, z)];
+                    let v01 = cell_vert[idx3(x, y - 1, z)];
+                    if v00 != u32::MAX && v10 != u32::MAX && v11 != u32::MAX && v01 != u32::MAX {
+                        let q = if s0 {
+                            smallvec![v00 as usize, v10 as usize, v11 as usize, v01 as usize]
+                        } else {
+                            smallvec![v00 as usize, v01 as usize, v11 as usize, v10 as usize]
+                        };
+                        out.add_face(q, op_id, Some(tag));
+                    }
+                }
+                if y + 1 < ny && s0 != inside[idx3(x, y + 1, z)] {
+                    let v00 = cell_vert[idx3(x - 1, y, z - 1)];
+                    let v01 = cell_vert[idx3(x - 1, y, z)];
+                    let v11 = cell_vert[idx3(x, y, z)];
+                    let v10 = cell_vert[idx3(x, y, z - 1)];
+                    if v00 != u32::MAX && v10 != u32::MAX && v11 != u32::MAX && v01 != u32::MAX {
+                        let q = if s0 {
+                            smallvec![v00 as usize, v01 as usize, v11 as usize, v10 as usize]
+                        } else {
+                            smallvec![v00 as usize, v10 as usize, v11 as usize, v01 as usize]
+                        };
+                        out.add_face(q, op_id, Some(tag));
+                    }
+                }
+                if z + 1 < nz && s0 != inside[idx3(x, y, z + 1)] {
+                    let v00 = cell_vert[idx3(x - 1, y - 1, z)];
+                    let v10 = cell_vert[idx3(x, y - 1, z)];
+                    let v11 = cell_vert[idx3(x, y, z)];
+                    let v01 = cell_vert[idx3(x - 1, y, z)];
+                    if v00 != u32::MAX && v10 != u32::MAX && v11 != u32::MAX && v01 != u32::MAX {
+                        let q = if s0 {
+                            smallvec![v00 as usize, v10 as usize, v11 as usize, v01 as usize]
+                        } else {
+                            smallvec![v00 as usize, v01 as usize, v11 as usize, v10 as usize]
+                        };
+                        out.add_face(q, op_id, Some(tag));
+                    }
+                }
+            }
+        }
+    }
+
 }
 
 /// Direct exact half-space plane clipping + 2D planar cap triangulation.
