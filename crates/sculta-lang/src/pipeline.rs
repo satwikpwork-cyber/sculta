@@ -597,6 +597,8 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "distribute" => 2,
         "size_curve" | "ring_size" => 1,
         "curve_length" => 1,
+        "weight" => 1,
+        "design_report" => 0,
         "cutter" | "cutters" | "prongs" | "microprongs" | "microprong" | "auto_prongs" => 1,
         "load_scene" | "load_solid" => 2,
         "load" | "import" => 2,
@@ -711,6 +713,8 @@ const CALL_NAMES: &[&str] = &[
     "size_curve",
     "ring_size",
     "curve_length",
+    "weight",
+    "design_report",
     "cutter",
     "cutters",
     "prongs",
@@ -924,7 +928,9 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
             "rotation", "rot_z", "offset", "loc_z", "up",
         ],
         "size_curve" => &["size", "fmt", "format", "diameter", "d", "circumference", "start", "segs", "segments"],
-        "ring_size" => &["size", "fmt", "format", "diameter", "d", "circumference"],
+        "ring_size" => &["size", "fmt", "format", "diameter", "d", "circumference", "part"],
+        "weight" => &["part", "parts", "metal", "density"],
+        "design_report" => &["metal", "density", "ring", "parts", "json"],
         "curve_length" => &["path"],
         "cutter" | "cutters" => &["gems", "hole", "handle", "seat", "curve_seat", "detail", "segs"],
         "prongs" => &[
@@ -2163,9 +2169,143 @@ impl<'a> Parser<'a> {
                         .collect(),
                 ));
             }
+            "weight" | "design_report" => {
+                use sculta_core::jewel::report as jr;
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                let metal_name = kw.get("metal").map(|v| v.as_str(&ctx)).transpose()?;
+                let density = kw.get("density").map(|v| v.as_num(&ctx)).transpose()?;
+                let custom;
+                let metal: &jr::Metal = match (metal_name, density) {
+                    (Some(_), Some(_)) => return Err(format!("{ctx}: give metal= or density=, not both")),
+                    (_, Some(d)) => {
+                        if !(d.is_finite() && d > 0.0) {
+                            return Err(format!("{ctx}: density must be positive (g/cm³)"));
+                        }
+                        custom = jr::Metal { name: "custom", composition: "", density: d };
+                        &custom
+                    }
+                    (Some(n), None) => jr::metal(n).map_err(|e| format!("{ctx}: {e}"))?,
+                    (None, None) => jr::metal("Yellow Gold 14K").map_err(|e| format!("{ctx}: {e}"))?,
+                };
+                // Metal parts: the ones named (part / parts=), else every scene part without gems.
+                let mut named: Vec<(String, Arc<PolyMesh>)> = Vec::new();
+                let first = if name == "weight" {
+                    pos.first().map(|v| (v, arg_names.pos.first().and_then(|o| o.clone())))
+                } else {
+                    None
+                };
+                let first = first.or_else(|| kw.get("part").map(|v| (v, arg_names.kw.get("part").cloned())));
+                if let Some((v, n)) = first {
+                    named.push((n.unwrap_or_else(|| "part".into()), Arc::new(v.as_mesh(&ctx)?)));
+                }
+                if let Some(v) = kw.get("parts") {
+                    let Val::List(items) = v else {
+                        return Err(format!("{ctx}: parts must be a list of part names or parts"));
+                    };
+                    for (i, it) in items.iter().enumerate() {
+                        match it {
+                            Val::Str(n) => named.push((
+                                n.clone(),
+                                self.scene.get_part(n).map_err(|e| format!("{ctx}: {e}")).map(Arc::clone)?,
+                            )),
+                            other => named.push((format!("part {}", i + 1), Arc::new(other.as_mesh(&ctx)?))),
+                        }
+                    }
+                }
+                let mut names = self.scene.part_names();
+                names.sort();
+                if named.is_empty() {
+                    for n in &names {
+                        if let Ok(m) = self.scene.get_part(n) {
+                            if m.gems().is_empty() && !m.faces.is_empty() {
+                                named.push((n.clone(), Arc::clone(m)));
+                            }
+                        }
+                    }
+                }
+                if name == "weight" {
+                    if named.is_empty() {
+                        return Err(format!("{ctx}: no metal parts to weigh"));
+                    }
+                    let v3 = mpu.powi(3);
+                    let mut note = String::new();
+                    let mut total_vol = 0.0;
+                    for (n, m) in &named {
+                        let vol = jr::mesh_volume(m) * v3;
+                        total_vol += vol;
+                        note.push_str(&format!("\n  {n}: {:.2} g ({vol:.2} mm³)", jr::weight_g(vol, metal.density)));
+                    }
+                    let grams = jr::weight_g(total_vol, metal.density);
+                    let label = if metal.name == "custom" { format!("{} g/cm³", metal.density) } else { format!("{} ({} g/cm³)", metal.name, metal.density) };
+                    self.scene.push_note(format!("weight: {grams:.2} g in {label}{}", if named.len() > 1 { note } else { String::new() }));
+                    return Ok(Val::Num(grams));
+                }
+                let mut gems = Vec::new();
+                let mut bb = sculta_core::math::Aabb::empty();
+                for n in &names {
+                    if let Ok(m) = self.scene.get_part(n) {
+                        gems.extend_from_slice(m.gems());
+                        let b = m.aabb();
+                        if b.is_valid() {
+                            bb.include(b.min);
+                            bb.include(b.max);
+                        }
+                    }
+                }
+                let ring = match kw.get("ring") {
+                    Some(v) => Some((
+                        arg_names.kw.get("ring").cloned().unwrap_or_else(|| "ring".into()),
+                        Arc::new(v.as_mesh(&ctx)?),
+                    )),
+                    None => None,
+                };
+                let dims = bb.is_valid().then(|| {
+                    let e = (bb.max - bb.min) * mpu;
+                    [e.x, e.y, e.z].map(|v| (v * 100.0).round() / 100.0)
+                });
+                let metal_parts: Vec<(String, &PolyMesh)> = named.iter().map(|(n, m)| (n.clone(), m.as_ref())).collect();
+                let rep = jr::DesignReport::build(
+                    &gems,
+                    &metal_parts,
+                    Some(metal),
+                    ring.as_ref().map(|(n, m)| (n.clone(), m.as_ref())),
+                    dims,
+                    mpu,
+                );
+                self.scene.push_note(rep.to_text());
+                if kw.get("json").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false) {
+                    self.scene.push_note(format!("design_report json: {}", rep.to_json()));
+                }
+                let total = rep.weights.last().map_or(0.0, |w| w.grams);
+                return Ok(Val::Num(total));
+            }
             "size_curve" | "ring_size" => {
                 use sculta_core::jewel::layout as jl;
                 let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                if name == "ring_size" {
+                    let part = match pos.first() {
+                        Some(v @ Val::Mesh(_)) => Some((v, arg_names.pos.first().and_then(|o| o.clone()))),
+                        _ => kw.get("part").map(|v| (v, arg_names.kw.get("part").cloned())),
+                    };
+                    if let Some((v, n)) = part {
+                        let m = v.as_mesh(&ctx)?;
+                        let n = n.unwrap_or_else(|| "part".into());
+                        let bore = sculta_core::jewel::report::ring_bore(&m)
+                            .ok_or_else(|| format!("{ctx}: '{n}' has no finger hole to measure (the hole must run along X, Y or Z)"))?;
+                        // Rounded to 0.01 mm before sizing, as JewelCraft's report does.
+                        let dia_mm = (bore.diameter * mpu * 100.0).round() / 100.0;
+                        let sizes: Vec<String> = sculta_core::jewel::report::ring_sizes(dia_mm)
+                            .into_iter()
+                            .map(|(f, s)| format!("{f} {s}"))
+                            .collect();
+                        self.scene.push_note(format!(
+                            "ring_size({n}): inner diameter {dia_mm:.2} mm, circumference {:.2} mm ({})",
+                            dia_mm * std::f64::consts::PI,
+                            sizes.join(", ")
+                        ));
+                        return Ok(Val::Num((bore.diameter * 1e4).round() / 1e4));
+                    }
+                }
                 let fmt = jl::RingFormat::parse(
                     kw.get("fmt").or_else(|| kw.get("format")).map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("us"),
                 )

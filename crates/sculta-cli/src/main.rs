@@ -1,7 +1,7 @@
 //! sculta: Unix-composable headless 3D modeling CLI for AI agents.
 //!
 //! Usage:
-//!   sculta eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--json] [--scene] [--pivot origin|center|base] [--smooth DEG] [--out FILE] [--render PNG] [--draw SVG] [file|-]
+//!   sculta eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--json] [--scene] [--pivot origin|center|base] [--smooth DEG] [--out FILE] [--render PNG] [--draw SVG] [--gem-map SVG] [file|-]
 //!   sculta render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]
 //!   sculta draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]
 //!   sculta inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>
@@ -38,7 +38,7 @@ fn print_help() {
         "sculta {VERSION} — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\
          \n\
          USAGE:\n\
-           sculta eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--profile general|mechanical|print] [--raw-box] [--pivot origin|center|base] [--smooth DEG] [--json] [--dialect pipe|compact] [file|-]\n\
+           sculta eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--gem-map SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--profile general|mechanical|print] [--raw-box] [--pivot origin|center|base] [--smooth DEG] [--json] [--dialect pipe|compact] [file|-]\n\
            sculta lint [--unit UNIT] [--profile general|mechanical|print] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--json] [--dialect pipe|compact] [file|-]\n\
            sculta render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
            sculta draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
@@ -57,6 +57,8 @@ fn print_help() {
            --camera FILE         Render one JSON camera frame (eye, target, up, width, height,\n\
                                  and ortho_height or fov_y_degrees)\n\
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
+           --gem-map SVG         Emit a JewelCraft-style gem map: gem outlines coloured by kind + legend\n\
+           --gem-map-view VIEW   Gem map direction: auto|top|bottom|front|back|right|left (default: auto)\n\
            --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n\
            --strict/--no-strict  Enforce watertight manifold geometry (default: --strict)\n\
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
@@ -275,6 +277,8 @@ fn main() {
     let mut out_path: Option<PathBuf> = None;
     let mut render_path: Option<PathBuf> = None;
     let mut draw_path: Option<PathBuf> = None;
+    let mut gem_map_path: Option<PathBuf> = None;
+    let mut gem_map_view = String::from("auto");
     let mut render_size: usize = 512;
     let mut render_view: String = "quad".into();
     let mut camera_path = None;
@@ -334,6 +338,22 @@ fn main() {
                     process::exit(2);
                 }
                 draw_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--gem-map" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --gem-map requires SVG path");
+                    process::exit(2);
+                }
+                gem_map_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--gem-map-view" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --gem-map-view requires value (auto|top|bottom|front|back|right|left)");
+                    process::exit(2);
+                }
+                gem_map_view = args[i + 1].clone();
                 i += 2;
             }
             "--camera" if is_render_cmd => {
@@ -490,6 +510,16 @@ fn main() {
     if let Some(ref svg) = draw_path {
         require_extension(if is_draw_cmd { "--out" } else { "--draw" }, svg, "svg");
     }
+    if let Some(ref svg) = gem_map_path {
+        require_extension("--gem-map", svg, "svg");
+    }
+    let gem_map_view = match sculta_core::jewel::report::MapView::parse(&gem_map_view) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ERR: --gem-map-view: {e}");
+            process::exit(2);
+        }
+    };
 
     let fail_io = |msg: String| -> ! {
         if as_json {
@@ -581,6 +611,23 @@ fn main() {
                 };
                 if let Err(e) = res {
                     fail_output(format!("draw failed: {e}"));
+                }
+            }
+            if let Some(ref svg) = gem_map_path {
+                let mut names = scene.part_names();
+                names.sort();
+                let gems: Vec<sculta_core::jewel::GemInstance> = names
+                    .iter()
+                    .filter_map(|n| scene.get_part(n).ok())
+                    .flat_map(|m| m.gems().to_vec())
+                    .collect();
+                if gems.is_empty() {
+                    fail_output("gem map: the scene holds no gems (make them with gem())".into());
+                }
+                let mpu = scene.unit.meters_per_unit() * 1000.0;
+                let doc = sculta_core::jewel::report::gem_map_svg(&gems, mpu, gem_map_view, 1000);
+                if let Err(e) = std::fs::write(svg, doc) {
+                    fail_output(format!("gem map write failed: {e}"));
                 }
             }
             let lint_report = if critique {

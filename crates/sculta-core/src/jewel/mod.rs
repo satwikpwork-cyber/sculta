@@ -20,6 +20,7 @@ use crate::mesh::{Material, PolyMesh};
 
 pub mod settings;
 pub mod layout;
+pub mod report;
 
 /// Gem volume model used by the carat estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,6 +417,11 @@ pub struct GemSize {
     pub w: Option<f64>,
     pub l: Option<f64>,
     pub h: Option<f64>,
+}
+
+/// Vertices of a cut's unit mesh (girdle centre at the origin, table +Z).
+pub(crate) fn unit_verts(cut_key: &str) -> Option<&'static [[f64; 3]]> {
+    unit_meshes().get(cut_key).map(|m| m.v.as_slice())
 }
 
 /// Unit-scale `[width, length, depth]` of a cut's mesh (size 1).

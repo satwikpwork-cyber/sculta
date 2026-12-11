@@ -277,3 +277,104 @@ m = microprongs(_g, channel=true)"#)
     .unwrap_err();
     assert!(e.contains("pass path="), "{e}");
 }
+
+// ----- Phase 4: reports -----
+
+#[test]
+fn design_report_matches_jewelcraft_example() {
+    // JewelCraft's tests/test_design_report.py scene: 15 gems, a 3 x 4 x 5 mm cube weighed in
+    // gold (15.53) and silver (10.36), and a 15.29 mm size curve. Expected values from its
+    // tests/data/Design Report.json.
+    let s = run(r#"units("mm")
+a = gem("round", 1.0, at=[(i * 2, 0, 0) for i in range(8)])
+b = gem("round", 1.25, at=[(i * 2, 4, 0) for i in range(4)])
+c = gem("round", 1.5, at=[(0, 8, 0), (2, 8, 0)])
+d = gem("round", 5, stone="ruby", at=(0, 20, 0))
+cube = box(3, 4, 5, at=(30, 0, 0))
+gold = weight(cube, density=15.53)
+silver = weight(cube, density=10.36)
+ring = ring_size(diameter=15.29)
+total = design_report(density=15.53, json=true)
+"#)
+    .unwrap();
+    assert_eq!(num(&s, "gold"), 0.93);
+    assert_eq!(num(&s, "silver"), 0.62);
+    let notes = s.query_notes.join("\n");
+    assert!(notes.contains("US 4.5"), "{notes}");
+    let js = s
+        .query_notes
+        .iter()
+        .find_map(|n| n.strip_prefix("design_report json: "))
+        .expect("json note");
+    let got: serde_json::Value = serde_json::from_str(js).unwrap();
+    let want: serde_json::Value = serde_json::from_str(
+        r#"[
+        {"stone": "Diamond", "cut": "Round", "color": "Colorless", "size": 1.5, "ct": 0.012, "qty": 2, "ct_sum": 0.024},
+        {"stone": "Diamond", "cut": "Round", "color": "Colorless", "size": 1.25, "ct": 0.007, "qty": 4, "ct_sum": 0.028},
+        {"stone": "Diamond", "cut": "Round", "color": "Colorless", "size": 1.0, "ct": 0.004, "qty": 8, "ct_sum": 0.032},
+        {"stone": "Ruby", "cut": "Round", "color": "Red", "size": 5.0, "ct": 0.531, "qty": 1, "ct_sum": 0.531}]"#,
+    )
+    .unwrap();
+    assert_eq!(got["gems"], want);
+    assert_eq!(got["volume"][0]["value"], 60.0);
+    assert_eq!(got["weight"][0]["value"], 0.93);
+    assert_eq!(num(&s, "total"), 0.93);
+    // Rows are 2 mm apart, so no gems overlap.
+    assert!(got.get("warnings").is_none(), "{got}");
+}
+
+#[test]
+fn ring_size_measures_a_band() {
+    let s = run(r#"units("mm")
+band = pipe(9.5, 8.5, 2, segs=128)
+d = ring_size(band)
+"#)
+    .unwrap();
+    // Chords of a 128-gon sit just inside the 17 mm circle.
+    assert!((num(&s, "d") - 17.0).abs() < 0.02, "{}", num(&s, "d"));
+    let notes = s.query_notes.join("\n");
+    assert!(notes.contains("ring_size(band): inner diameter 1"), "{notes}");
+    let e = run(r#"units("mm")
+b = box(10, 10, 2)
+d = ring_size(b)"#)
+    .unwrap_err();
+    assert!(e.contains("no finger hole"), "{e}");
+}
+
+#[test]
+fn metals_by_name() {
+    let s = run(r#"units("mm")
+c = box(10, 10, 10)
+ag = weight(c, metal="sterling silver")
+pt = weight(c, metal="platinum 950")
+au = weight(c, metal="18k yellow gold")
+"#)
+    .unwrap();
+    assert_eq!(num(&s, "ag"), 10.36);
+    assert_eq!(num(&s, "pt"), 20.7);
+    assert_eq!(num(&s, "au"), 15.53);
+    let e = run(r#"c = box(1, 1, 1)
+w = weight(c, metal="gold")"#)
+    .unwrap_err();
+    assert!(e.contains("matches") && e.contains("Yellow Gold 18K"), "{e}");
+    let e = run(r#"c = box(1, 1, 1)
+w = weight(c, metal="mithril")"#)
+    .unwrap_err();
+    assert!(e.contains("unknown metal"), "{e}");
+}
+
+#[test]
+fn design_report_weighs_parts_without_gems_and_warns_on_overlap() {
+    let s = run(r#"units("mm")
+stones = gem("round", 1.0, at=[(0, 0, 3), (0.95, 0, 3)])
+band = pipe(9.5, 8.5, 2, segs=96) | rot(90, 0, 0)
+head = cyl(1, 2, z0=9)
+w = design_report(metal="silver", ring=band)
+"#)
+    .unwrap();
+    let notes = s.query_notes.join("\n");
+    assert!(notes.contains("WARNING: Overlapping gems"), "{notes}");
+    assert!(notes.contains("Weight (band)") && notes.contains("Weight (head)") && notes.contains("Weight (total)"), "{notes}");
+    assert!(notes.contains("Ring size (band): 16.9"), "{notes}");
+    assert!(num(&s, "w") > 0.0);
+}
