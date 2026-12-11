@@ -168,7 +168,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,ior=1.5,dispersion=0,thickness=0,double_sided=false,metal=,stone=) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load,blend,blend_cut,blend_intersect,offset) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep,svg,heightmap,wrap) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load,blend,blend_cut,blend_intersect,offset) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -201,6 +201,9 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "blend" | "blend_cut" | "blend_intersect" => Some("a | blend(b or [b, c], k=0.5, res=) or blend([a, b, c], k=); blend_cut / blend_intersect the same"),
         "offset" => Some("offset(d, res=)"),
+        "svg" => Some("svg(\"file.svg\" or \"<svg...>\" or \"M0 0 L...\", size=10, depth=0.5, segs=12)"),
+        "heightmap" | "relief" => Some("heightmap(\"img.png\", size=10 or (w, l), depth=0.5, base=, invert=false, res=)"),
+        "wrap" => Some("piece | wrap(r, at=0, inside=false)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load_scene" => Some("load_scene(\"path.glb\", yup=)"),
         "load_solid" => Some("load_solid(\"path.glb\", yup=)"),
@@ -226,7 +229,11 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `bezier([(x,y,z),...], segs=24)` -> returns 3D path list for `tube()`, `sweep()`, `deform(\"curve\")`\n\
              - `nurbs([(x,y,z),...], degree=3, segs=32, weights=)` -> clamped Cox-de Boor NURBS 3D path\n\
              - `extrude2d(outer, z0, z1, holes=[[(x,y),...], ...])` -> watertight extrusion with inner holes (no booleans)\n\
-             - `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` -> tapered/twisted 3D rail sweep"
+             - `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` -> tapered/twisted 3D rail sweep\n\
+             Engraving & relief (art lies in XY, z from 0 up, +Z faces the viewer):\n\
+             - `svg(\"logo.svg\" | \"<svg...>\" | \"M0 0 L...\", size=10, depth=0.5, segs=12)` -> extruded filled shapes (path/polygon/rect/circle/ellipse, transforms; text must be converted to paths); longer side = size, centred\n\
+             - `heightmap(\"img.png|pgm\", size=10 or (w, l), depth=0.5, base=, invert=false, res=)` -> relief solid, bright = high, flat back at z=0\n\
+             - `piece | wrap(r, at=0, inside=false)` -> bend around a Y-axis band of radius r (at = degrees, 0 = top); z becomes height off the surface. Engrave: art from z=-depth to +0.1, then `band | cut(art)`; emboss: from z=-0.1, then `add`. `inside=true` for the inner surface (text reads from inside)."
         ),
         "uv" | "normals" => Ok(
             "Sculta-Pipe // Smooth Normals, Tangents & LSCM UVs:\n\

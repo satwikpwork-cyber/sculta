@@ -353,6 +353,19 @@ impl Scene {
 
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk,
     /// with an optional explicit `yup` override for `.glb` imports.
+    /// Raw bytes of an uploaded asset or, where filesystem import is allowed, a file (same
+    /// rules and roots as `load()`).
+    ///
+    /// # Errors
+    /// Sandboxed without an upload of that name, a path outside the import roots, or a read error.
+    pub fn load_asset_bytes(&self, path_or_key: &str) -> Result<Vec<u8>, String> {
+        if let Some(bytes) = self.assets.get(path_or_key) {
+            return Ok(bytes.to_vec());
+        }
+        let p = self.resolve_import_path(path_or_key)?;
+        std::fs::read(&p).map_err(|e| format!("cannot read '{path_or_key}': {e}"))
+    }
+
     pub fn load_asset_mesh_with_opts(
         &self,
         path_or_key: &str,

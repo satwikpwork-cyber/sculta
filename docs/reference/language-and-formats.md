@@ -121,6 +121,28 @@ ring = _metal | cut(cutter(stone)) | mat(metal="18k rose gold")
 
 This is `tools/render/example_vine_ring.sc`. It builds in about 1.3 s natively, or 3.7 s in WASM.
 
+## Engraving and relief
+
+Three tools put artwork on a piece: `svg()` and `heightmap()` make flat art solids in the XY plane (z from 0 up, +Z facing the viewer), and `| wrap()` bends them around a ring band so they can be cut in (engraved) or added (embossed).
+
+| Call | Result |
+| --- | --- |
+| `svg("logo.svg", size=10, depth=0.5, segs=12)` | Extrudes every filled shape: `path` (all commands, arcs included), `polygon`, `polyline`, `rect` (rounded too), `circle`, `ellipse`, with `transform`s on them and their groups. `defs`, masks and `fill="none"` shapes are skipped. The longer side becomes `size`, centred on the origin. Nested outlines alternate filled and hole (even-odd), so letters keep their counters. The first argument can also be inline markup (`"<svg ...>"`) or bare path data (`"M0 0 H10 V10 Z"`). Convert text and strokes to paths first (Inkscape: Object to Path, Stroke to Path). |
+| `heightmap("photo.png", size=10, depth=0.5, base=, invert=false, res=)` | A relief solid from a PNG (any color type, 1-16 bit, non-interlaced) or PGM. Bright pixels are high; `invert=true` flips that. `size=10` keeps the picture's aspect ratio, `size=(w, l)` sets both. The relief rises `depth` above a `base` slab (default 30% of `depth`) with a flat back at z = 0. `res=` sets the sample spacing (default 256 samples on the long side). |
+| `piece \| wrap(r, at=0, inside=false)` | Bends a flat piece around a cylinder of radius `r` on the Y axis, the axis of a band made with `torus(...) \| rot(90, 0, 0)`, `pipe(..., axis=y)` or `size_curve()`. The piece's X runs around the band, centred at `at` degrees (0 = top, 90 = +X side, 180 = bottom); its Z becomes height off the surface, outward, or toward the centre with `inside=true`, where text then reads correctly from inside the ring. |
+
+To engrave, place the art from `z = -depth` to a little above 0 and cut it. To emboss, place it from a little below 0 and add it. The small overlap keeps the boolean away from touching surfaces.
+
+```text
+units("mm")
+_inner = text3d("FOREVER", 1.4, 0.6) | move(0, 0, -0.35) | wrap(8.5, at=180, inside=true)
+_heart = svg("heart.svg", 4, 0.5) | move(0, 0, -0.1) | wrap(9.8)
+band = pipe(9.8, 8.5, 4, axis=y, segs=128) | cut(_inner) | add(_heart) | mat(metal="platinum 950")
+medal = heightmap("portrait.png", 12, 1.2, base=0.8)
+```
+
+Image and SVG files follow the same rules as `load()`: they are read from disk only where filesystem import is allowed (and inside `--allow-import-dir` roots); sandboxed servers take them as uploaded assets.
+
 ## Jewelry gems
 
 Ported from the [JewelCraft](https://github.com/mrachinskiy/jewelcraft) Blender add-on (GPL-3.0-or-later). The 17 cut meshes are JewelCraft's own gem assets, and carats use its formula, so `gems()` totals match a JewelCraft design report for the same stones. Model in millimetres (`units("mm")`); `gem()` warns when the scene unit is anything else.
