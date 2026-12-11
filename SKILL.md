@@ -109,7 +109,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
   - `move(x, y, z)` | `rot(rx, ry, rz)` (degrees) | `scale(sx, sy, sz)`
   - `on(base)` (rests cleanly on top of `base`) | `align(x|y|z, min|center|max, val)` | `align_z0(z)`
 - **Materials, State & Spatial Queries:**
-  - `mat("name", color=(r,g,b[,a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r,g,b), emissive_strength=1.0, transmission=0.0, ior=1.5, double_sided=false, faces=)` | `color(r,g,b[,a], alpha=)`
+  - `mat("name", color=(r,g,b[,a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r,g,b), emissive_strength=1.0, transmission=0.0, ior=1.5, dispersion=0, thickness=0, double_sided=false, faces=)`; presets `mat(metal="18k yellow gold")` (physical metal, roughness 0.1) and `mat(stone="ruby")` (refractive gem); other arguments override the preset | `color(r,g,b[,a], alpha=)`
     - Colors are display **sRGB** (`0..1`) and automatically converted to linear RGB in glTF `.glb` export (matching Sculta's PNG preview).
     - Use `alpha=0.25` (or `opacity=0.25` / 4-tuple `color=(1,1,1,0.25)`) for translucent steam/smoke/tinted glass (`alphaMode: "BLEND"` in `.glb`), `transmission=0.85, ior=1.33` for refractive water/glass (`KHR_materials_transmission`), and `emissive=(1.0, 0.78, 0.45), emissive_strength=2.0` for glowing lamps/shoji/screens.
   - `del("name")` — remove a named part from the scene.
@@ -121,7 +121,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
   - `uv`: `smooth(angle=35)`, `flat()`, `unwrap()`, `decimate(ratio=)`
   - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`
   - `scene`: multi-part `--scene` / `scene: true` exports across `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, `.svg`
-  - `jewel`: `gem("round", size=, stone=, ct=)` faceted gems (17 cuts, 18 stones, from JewelCraft), `gems()` carat table, `gem_overlap(gap=)` spacing check, `cutter(gems)`, `prongs(gems, n=)`, `microprongs(gems)`, `auto_prongs(gems)` settings, `distribute(gem, size_curve(size=7), n=)`, `relax(gems, surface=)`, `instance_faces(part, faces)` layout, `ring_size(size=)`, reports `weight(part, metal=)`, `ring_size(band)`, `design_report(metal=, ring=)`; export `ring.gemmap.svg` for a gem map
+  - `jewel`: `gem("round", size=, stone=, ct=)` faceted gems (17 cuts, 18 stones, from JewelCraft), `gems()` carat table, `gem_overlap(gap=)` spacing check, `cutter(gems)`, `prongs(gems, n=)`, `microprongs(gems)`, `auto_prongs(gems)` settings, `distribute(gem, size_curve(size=7), n=)`, `relax(gems, surface=)`, `instance_faces(part, faces)` layout, `ring_size(size=)`, reports `weight(part, metal=)`, `ring_size(band)`, `design_report(metal=, ring=)`; export `ring.gemmap.svg` for a gem map. Gems already carry IOR, transmission and dispersion in `.glb`; use `mat(metal=)` on metal parts, then `tools/render/render_jewelry.py` renders sparkle in Blender Cycles
 
 ---
 

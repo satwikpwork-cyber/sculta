@@ -18,9 +18,9 @@ use smallvec::SmallVec;
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 
-pub mod settings;
 pub mod layout;
 pub mod report;
+pub mod settings;
 pub mod spacing;
 
 /// Gem volume model used by the carat estimate.
@@ -39,6 +39,10 @@ pub struct Stone {
     pub name: &'static str,
     pub density: f64,
     pub color: &'static str,
+    /// Refractive index at the sodium D line (589 nm).
+    pub ior: f32,
+    /// Abbe number: lower means more dispersion ("fire").
+    pub abbe: f32,
 }
 
 /// A gem cut: display name, volume model and JewelCraft's volume correction factor.
@@ -57,35 +61,40 @@ const DENSITY_BERYL: f64 = 2.76;
 const DENSITY_QUARTZ: f64 = 2.65;
 
 macro_rules! stone {
-    ($k:literal, $n:literal, $d:expr, $c:literal) => {
+    ($k:literal, $n:literal, $d:expr, $c:literal, $ior:expr, $abbe:expr) => {
         Stone {
             key: $k,
             name: $n,
             density: $d,
             color: $c,
+            ior: $ior,
+            abbe: $abbe,
         }
     };
 }
 
+/// Gem list. Refractive index and Abbe number are typical gemmological values (for doubly
+/// refractive stones, the mean of the two indices).
+#[rustfmt::skip]
 pub const STONES: &[Stone] = &[
-    stone!("DIAMOND", "Diamond", 3.53, "Colorless"),
-    stone!("ALEXANDRITE", "Alexandrite", 3.73, "Reddish Purple"),
-    stone!("AMETHYST", "Amethyst", DENSITY_QUARTZ, "Purple"),
-    stone!("AQUAMARINE", "Aquamarine", DENSITY_BERYL, "Greenish Blue"),
-    stone!("CITRINE", "Citrine", DENSITY_QUARTZ, "Yellow"),
-    stone!("CUBIC_ZIRCONIA", "Cubic Zirconia", 5.9, "Colorless"),
-    stone!("EMERALD", "Emerald", DENSITY_BERYL, "Green"),
-    stone!("GARNET", "Garnet", 4.3, "Red"),
-    stone!("MORGANITE", "Morganite", DENSITY_BERYL, "Pink"),
-    stone!("PERIDOT", "Peridot", 3.34, "Yellowish Green"),
-    stone!("QUARTZ", "Quartz", DENSITY_QUARTZ, "Pink"),
-    stone!("RUBY", "Ruby", DENSITY_CORUNDUM, "Red"),
-    stone!("SAPPHIRE", "Sapphire", DENSITY_CORUNDUM, "Blue"),
-    stone!("SPINEL", "Spinel", 3.8, "Reddish Purple"),
-    stone!("TANZANITE", "Tanzanite", 3.38, "Violetish Blue"),
-    stone!("TOPAZ", "Topaz", 3.57, "Greenish Blue"),
-    stone!("TOURMALINE", "Tourmaline", 3.22, "Bluish Green"),
-    stone!("ZIRCON", "Zircon", 4.73, "Greenish Blue"),
+    stone!("DIAMOND", "Diamond", 3.53, "Colorless", 2.417, 55.3),
+    stone!("ALEXANDRITE", "Alexandrite", 3.73, "Reddish Purple", 1.75, 86.0),
+    stone!("AMETHYST", "Amethyst", DENSITY_QUARTZ, "Purple", 1.544, 70.0),
+    stone!("AQUAMARINE", "Aquamarine", DENSITY_BERYL, "Greenish Blue", 1.577, 71.0),
+    stone!("CITRINE", "Citrine", DENSITY_QUARTZ, "Yellow", 1.544, 70.0),
+    stone!("CUBIC_ZIRCONIA", "Cubic Zirconia", 5.9, "Colorless", 2.16, 33.0),
+    stone!("EMERALD", "Emerald", DENSITY_BERYL, "Green", 1.577, 71.0),
+    stone!("GARNET", "Garnet", 4.3, "Red", 1.79, 57.0),
+    stone!("MORGANITE", "Morganite", DENSITY_BERYL, "Pink", 1.577, 71.0),
+    stone!("PERIDOT", "Peridot", 3.34, "Yellowish Green", 1.67, 58.0),
+    stone!("QUARTZ", "Quartz", DENSITY_QUARTZ, "Pink", 1.544, 70.0),
+    stone!("RUBY", "Ruby", DENSITY_CORUNDUM, "Red", 1.762, 72.0),
+    stone!("SAPPHIRE", "Sapphire", DENSITY_CORUNDUM, "Blue", 1.762, 72.0),
+    stone!("SPINEL", "Spinel", 3.8, "Reddish Purple", 1.718, 62.0),
+    stone!("TANZANITE", "Tanzanite", 3.38, "Violetish Blue", 1.69, 57.0),
+    stone!("TOPAZ", "Topaz", 3.57, "Greenish Blue", 1.62, 76.0),
+    stone!("TOURMALINE", "Tourmaline", 3.22, "Bluish Green", 1.63, 64.0),
+    stone!("ZIRCON", "Zircon", 4.73, "Greenish Blue", 1.95, 42.0),
 ];
 
 macro_rules! cut {
@@ -175,6 +184,24 @@ pub fn color_rgb(name: &str) -> [f32; 3] {
         c[1] as f32 / 255.0,
         c[2] as f32 / 255.0,
     ]
+}
+
+/// A physically based material for a stone: fully transmissive, polished, with the stone's
+/// refractive index and dispersion, tinted with its default color. `thickness` is the gem's
+/// depth in model units (glTF volume thickness).
+pub fn stone_material(s: &Stone, thickness: f32) -> Material {
+    let col = color_rgb(s.color);
+    Material {
+        name: s.name.to_string(),
+        color: [col[0], col[1], col[2], 1.0],
+        metallic: 0.0,
+        roughness: 0.0,
+        transmission: 1.0,
+        ior: s.ior,
+        dispersion: if s.abbe > 0.0 { 20.0 / s.abbe } else { 0.0 },
+        thickness: thickness.max(1e-3),
+        ..Material::default()
+    }
 }
 
 /// Estimated carat weight of a gem with girdle `x` × `y` and total depth `z`, all in millimetres.
@@ -497,14 +524,9 @@ pub fn make_gem(
         .iter()
         .map(|v| m.add_vert(Vec3::new(v[0] * sx, v[1] * sy, v[2] * sz)))
         .collect();
-    let col = color_rgb(s.color);
-    let mat = m.add_material(Material {
-        name: s.name.to_string(),
-        color: [col[0], col[1], col[2], 1.0],
-        metallic: 0.0,
-        roughness: 0.05,
-        ..Material::default()
-    });
+    let mat = m.add_material(stone_material(s, (ud[2] * sz) as f32));
+    // Facets are flat: auto-smoothing would blur the small crown angles into a glassy blob.
+    m.smooth_angle_deg = None;
     for f in &raw.f {
         let verts: SmallVec<[usize; 4]> = f.iter().map(|&i| idx[i]).collect();
         let fi = m.add_face(verts, op_id, None);

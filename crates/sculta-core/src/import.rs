@@ -821,6 +821,16 @@ fn read_glb_geometry(
                         .and_then(|e| e.get("ior"))
                         .and_then(|v| v.as_f64())
                         .unwrap_or(1.5) as f32;
+                    let dispersion = exts
+                        .and_then(|e| e.get("KHR_materials_dispersion"))
+                        .and_then(|e| e.get("dispersion"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32;
+                    let thickness = exts
+                        .and_then(|e| e.get("KHR_materials_volume"))
+                        .and_then(|e| e.get("thicknessFactor"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32;
                     let double_sided = mval
                         .get("doubleSided")
                         .and_then(|v| v.as_bool())
@@ -841,6 +851,8 @@ fn read_glb_geometry(
                         transmission,
                         ior,
                         double_sided,
+                        dispersion,
+                        thickness,
                     });
                     mat_map.insert(mi, slot);
                     Some(slot)

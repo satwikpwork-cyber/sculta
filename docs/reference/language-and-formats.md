@@ -70,7 +70,7 @@ apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in ra
 | Patterns and symmetry | `mirror(x\|y\|z)`, `array(n, step)` / `pattern_linear(n, step)`, `radial(n, r=, axis=z)` / `pattern_radial(n, r=, axis=z)` |
 | Topology modifiers | `shell(t, open_top=true)`, `subsurf(levels=1, crease=false)`, `bevel(edges, w, segs=1)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)` |
 | Transforms and placement | `move(x, y, z)`, `rot(rx, ry, rz)`, `scale(sx, sy, sz)`, `align(x\|y\|z, min\|center\|max, val)`, `on(base, gap=0)`, `align_z0(z)` |
-| Materials | `mat(name, color=(r, g, b[, a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r, g, b), emissive_strength=1.0, transmission=0.0, ior=1.5, double_sided=false, faces=)`, `color(r, g, b[, a], alpha=)` (display sRGB converted to linear RGB in glTF `.glb` export) |
+| Materials | `mat(name, color=(r, g, b[, a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r, g, b), emissive_strength=1.0, transmission=0.0, ior=1.5, dispersion=0.0, thickness=0.0, double_sided=false, faces=, metal=, stone=)`, `color(r, g, b[, a], alpha=)` (display sRGB converted to linear RGB in glTF `.glb` export) |
 | Export pivots & smoothing | `pivot("origin"\|"center"\|"base")` and `smooth(50)` / `flat()` as bare statements set scene export defaults (parts are auto-smoothed at 35 degrees otherwise); `part \| pivot("base")` or `part \| pivot((x, y, z))` sets one part's glTF node origin |
 | Queries, state, and units | `clearance(a, b)`, `section(part, z)`, `units("m\|cm\|mm\|um\|in\|ft")`, `checkpoint(tag)`, `rollback(tag)`, `undo()`, `del(name)` |
 
@@ -200,6 +200,28 @@ design_report(metal="platinum 950", ring=band)   # 2.56 g, 123.67 mm³, ring siz
 
 Over MCP (native `sculta-mcp` and the npm/WASM server alike), any `eval` `out` or `export` path ending in `.gemmap.svg` writes the same gem map: every gem in the scene, or only `part`'s, seen from `view` (`top`, `bottom`, `front`, `back`, `right` or `left`; `quad`/`iso` look down the gems' mean table direction). For example, `eval({ code, out: ["ring.gemmap.svg"], view: "top" })`.
 
+### Materials and photoreal rendering
+
+Every `gem()` carries a physically based material for its stone: full transmission, zero roughness, the stone's refractive index (diamond 2.417, ruby and sapphire 1.762, emerald 1.577, …), dispersion as `20 / Abbe number` (diamond 0.36), and its depth as the volume thickness. Gem facets are exported flat, never auto-smoothed. In `.glb` these become `KHR_materials_transmission`, `KHR_materials_ior`, `KHR_materials_volume` (thickness scaled to metres) and `KHR_materials_dispersion`.
+
+`mat(metal="18k yellow gold")` gives a part a polished metal: fully metallic, roughness `0.1`, and the metal's measured specular color (F0) as its base color. Any metal name from `weight()` works (`"platinum 950"`, `"silver"`, `"14k rose gold"`). `mat(stone="sapphire")` gives any part a gem's optics. Other arguments override the preset: `mat(metal="platinum", roughness=0.4)` is a satin finish.
+
+```text
+units("mm")
+band = torus(9, 1, segs=96, rings=24) | rot(90, 0, 0) | mat(metal="18k yellow gold")
+stone = gem("round", 6.5, at=(0, 0, 11.4))
+head = prongs(stone, n=6) | mat(metal="18k yellow gold")
+```
+
+Sculta's own `.png` preview is a fast rasterizer for checking shape. It has no reflections or refraction, so it does not show sparkle. For a photoreal render, export the scene to `.glb` and run `tools/render/render_jewelry.py` in Blender (tested with 5.0) or with the `bpy` wheel:
+
+```bash
+sculta eval --scene -u mm --out ring.glb ring.sc
+blender --background --python tools/render/render_jewelry.py -- ring.glb ring.png --samples 256 --frame gems
+```
+
+The script renders with Cycles in a studio light tent with small point lights for facet flashes, and frames the whole piece (`--frame all`) or just the gems (`--frame gems`). Blender's glTF importer drops `KHR_materials_dispersion`, and Cycles has no dispersion input. To bring back a diamond's colored flashes ("fire"), the script rebuilds each dispersive gem as three glass lobes, one each for red, green and blue, each with that color's refractive index. Viewers that support the dispersion extension, such as the Khronos glTF Sample Viewer, show fire directly.
+
 `crates/sculta-lang/tests/jewel_gems.rs` rebuilds the scene of JewelCraft's own design report test and gets the same gem table, 0.93 g of gold, 0.62 g of silver, 60 mm³ and US 4.5.
 
 ## Invariant metrics (`MeshInvariants`)
@@ -250,7 +272,7 @@ Import and export support are tracked separately below for core Sculta (`sculta`
 | --- | --- | --- | --- |
 | Positions & triangles (`POSITION`, `indices`, mode `4`) | Yes | Yes | Y-up converted to Z-up on import (legacy Z-up GLBs auto-detected; override with `yup=true\|false`), scaled between meters and `Scene.unit`, and vertices welded. |
 | Node hierarchy, world transforms & `EXT_mesh_gpu_instancing` | Baked to world coordinates | Re-emitted per named part/instance | `load()` merges visual primitives into one part in world space; `read_glb_parts()` splits per visual node while skipping `UCX_*` collision and `*_LOD1+` helper nodes. Export writes clean single-part or `--scene` node hierarchies. |
-| PBR scalar/color factors (`name`, `baseColorFactor`, `metallicFactor`, `roughnessFactor`, `emissiveFactor`, `doubleSided`, `KHR_materials_emissive_strength`, `KHR_materials_transmission`, `KHR_materials_ior`) | Yes | Yes | Linear ↔ display sRGB conversion; `alpha < 1` exports `alphaMode: "BLEND"`. |
+| PBR scalar/color factors (`name`, `baseColorFactor`, `metallicFactor`, `roughnessFactor`, `emissiveFactor`, `doubleSided`, `KHR_materials_emissive_strength`, `KHR_materials_transmission`, `KHR_materials_ior`, `KHR_materials_volume`, `KHR_materials_dispersion`) | Yes | Yes | Linear ↔ display sRGB conversion; `alpha < 1` exports `alphaMode: "BLEND"`. |
 | Image textures (`baseColorTexture`, normal/roughness/metallic/AO maps, `images`, `samplers`) | Dropped | Not exported | Core Sculta exports solid PBR factors only. |
 | UV coordinates (`TEXCOORD_0`) | Dropped | Generated fresh only after `unwrap()` | Imported UVs are not kept; run `\| unwrap(...)` to generate new LSCM UVs on export. |
 | Normals (`NORMAL`) & tangents (`TANGENT`) | Dropped | Recomputed on export | Export writes flat face normals by default, or angle-weighted smooth normals after `\| smooth(...)`; tangents are not written. |
