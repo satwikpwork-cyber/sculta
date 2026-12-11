@@ -1,0 +1,8 @@
+# Solitaire ring with two side stones, for tools/jewelry/sculta_jewelry.py.
+# Finger hole: 17.32 mm (US 7). Stones point their tables along +Y.
+units("mm")
+shank = cyl(10.16, 2, segs=128) | cut(cyl(8.66, 3, segs=128))
+head = cyl(2.6, 2.4, at=(0, 11.3, 0), rot=(90, 0, 0)) | cut(cyl(1.6, 3, at=(0, 11.3, 0), rot=(90, 0, 0)))
+gem_diamond_round_center = cone(0.01, 3.25, 3.9, rot=(-90, 0, 0), at=(0, 13.0, 0))
+gem_diamond_round_side = cone(0.01, 0.75, 0.9, rot=(-90, 0, 0), at=(-3.6, 10.0, 0))
+  | add(cone(0.01, 0.75, 0.9, rot=(-90, 0, 0), at=(3.6, 10.0, 0)))
