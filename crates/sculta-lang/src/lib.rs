@@ -168,7 +168,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,ior=1.5,dispersion=0,thickness=0,double_sided=false,metal=,stone=) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep,svg,heightmap,wrap) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load,blend,blend_cut,blend_intersect,offset) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep,svg,heightmap,wrap) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load,blend,blend_cut,blend_intersect,offset) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report,spiral,scroll,wire,beads,filigree)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -204,6 +204,11 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "svg" => Some("svg(\"file.svg\" or \"<svg...>\" or \"M0 0 L...\", size=10, depth=0.5, segs=12)"),
         "heightmap" | "relief" => Some("heightmap(\"img.png\", size=10 or (w, l), depth=0.5, base=, invert=false, res=)"),
         "wrap" => Some("piece | wrap(r, at=0, inside=false)"),
+        "spiral" => Some("spiral(r0, r1, turns=3, segs=32, at=, rot=)"),
+        "scroll" => Some("scroll(w, turns=1.5, kind=\"s\"|\"c\", segs=32, at=, rot=)"),
+        "wire" => Some("wire(path or [paths], r=0.3, strands=1, twist=, closed=false, k=, res=)"),
+        "beads" => Some("beads(path, d=0.5, spacing=d*1.05, closed=false, k=, res=)"),
+        "filigree" => Some("filigree(outline, motif=\"scroll\"|\"c\"|\"spiral\"|\"wave\", size=4, wire=0.25, frame=, rim=0, strands=3, granules=0, k=, res=)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load_scene" => Some("load_scene(\"path.glb\", yup=)"),
         "load_solid" => Some("load_solid(\"path.glb\", yup=)"),
@@ -290,7 +295,12 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `weight(part, metal=\"yellow gold 18k\")` or `density=` g/cm³ — grams (no part: every part without gems). Metals: yellow/white/rose gold 24K-10K, platinum 950/900, palladium 950, silver sterling, brass, bronze, steel, titanium.\n\
              - `ring_size(band)` — measures the finger hole (axis X, Y or Z) and prints US/UK/CH/JP/HK sizes; returns the inner diameter.\n\
              - `design_report(metal=\"yellow gold 14k\", ring=band, parts=[\"band\", ...], json=false)` — gems, overlap warnings, metal weight per part, ring size, dimensions; returns total grams. `json=true` adds JewelCraft's report JSON.\n\
-             - CLI `sculta eval --gem-map map.svg [--gem-map-view auto|top|front|...]` — gem outlines coloured by kind with a legend."
+             - CLI `sculta eval --gem-map map.svg [--gem-map-view auto|top|front|...]` — gem outlines coloured by kind with a legend.\n\
+             Filigree (wires are exact round capsules on a voxel grid; always watertight):\n\
+             - `spiral(r0, r1, turns=3, at=, rot=)` / `scroll(w, turns=1.5, kind=\"s\"|\"c\", at=, rot=)` — point lists in XY for wire(), tube(), distribute().\n\
+             - `wire(path or [paths], r=0.3, strands=1, twist=6r, closed=false, k=)` — round wire; strands=2-6 twists a rope with one turn per `twist`; k = solder fillet between wires.\n\
+             - `beads(path, d=0.5, spacing=d*1.05, closed=false)` — granulation (spacing > d, separate balls) or milgrain (spacing < d, fused beading).\n\
+             - `filigree(outline, motif=\"scroll\"|\"c\"|\"spiral\"|\"wave\", size=4, wire=0.25, frame=1.4*wire, rim=0, strands=3, granules=0, res=)` — a lace panel: frame wire on the outline, motifs clipped inside and bridged so the piece is one part; rim= adds a twisted rope border, granules= a ring of balls."
         ),
         other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, jewel)")),
     }

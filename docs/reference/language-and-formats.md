@@ -143,6 +143,30 @@ medal = heightmap("portrait.png", 12, 1.2, base=0.8)
 
 Image and SVG files follow the same rules as `load()`: they are read from disk only where filesystem import is allowed (and inside `--allow-import-dir` roots); sandboxed servers take them as uploaded assets.
 
+## Filigree
+
+Wire work is built from exact round wires (capsule chains) and balls on a voxel grid, then meshed watertight like the organic tools. Within one wire, bends stay round with no bulges; where separate wires or balls meet, they join with a small solder fillet `k`.
+
+| Call | Result |
+| --- | --- |
+| `spiral(r0, r1, turns=3, segs=32, at=, rot=)` | Point list: an Archimedean spiral in XY from radius `r0` out to `r1` (negative `turns` winds clockwise). |
+| `scroll(w, turns=1.5, kind="s", segs=32, at=, rot=)` | Point list: an S scroll (ends curl opposite ways) or C scroll (`kind="c"`, same way), `w` wide, centred. `rot=` turns it about Z (degrees, or `(rx, ry, rz)`), then `at=` moves it. |
+| `wire(path or [paths], r=0.3, strands=1, twist=6r, closed=false, k=)` | Round wire along one or more point lists. `strands=2..6` twists a rope of overall radius `r` with one full turn every `twist`. |
+| `beads(path, d=0.5, spacing=1.05d, closed=false)` | Balls of diameter `d` every `spacing` along a path: granulation when `spacing > d`, fused milgrain beading when `spacing < d`. |
+| `filigree(outline, motif="scroll", size=4, wire=0.25, frame=1.4 wire, rim=0, strands=3, granules=0, res=)` | A lace panel. A frame wire runs along the closed `outline` (2D or 3D points), and motifs (`"scroll"`, `"c"`, `"spiral"`, `"wave"`) `size` wide are tiled in offset rows, every other row turned, and clipped to the outline. Short solder bridges join any motif that does not touch its neighbours, so the panel is always one piece. `rim=` adds a twisted rope border outside the frame and `granules=` a ring of balls outside that. |
+
+`res=` defaults to a fifth of the thinnest wire's diameter. Results above 150,000 triangles are thinned with a watertight QEM pass.
+
+```text
+units("mm")
+_oval = [(8 * cos(rad(a)), 11 * sin(rad(a))) for a in range(0, 360, 5)]
+_panel = filigree(_oval, motif="scroll", size=4.2, wire=0.28, frame=0.4, rim=0.45, granules=0.7)
+_bail = torus(1.6, 0.45, segs=48, rings=16) | rot(0, 90, 0) | move(0, 14.4, 0)
+pendant = _panel | blend(_bail, k=0.3, res=0.05) | mat(metal="22k yellow gold")
+```
+
+This is `tools/render/example_filigree_pendant.sc`; it builds in about 3 s natively.
+
 ## Jewelry gems
 
 Ported from the [JewelCraft](https://github.com/mrachinskiy/jewelcraft) Blender add-on (GPL-3.0-or-later). The 17 cut meshes are JewelCraft's own gem assets, and carats use its formula, so `gems()` totals match a JewelCraft design report for the same stones. Model in millimetres (`units("mm")`); `gem()` warns when the scene unit is anything else.

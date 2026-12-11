@@ -336,6 +336,20 @@ const MAX_PARSE_DEPTH: usize = 128;
 const MAX_BATCH_POINTS: usize = 512;
 
 /// Every item of a non-empty list as a mesh (a list piped or passed where a mesh is expected).
+/// A point list with 2D `(x, y)` or 3D `(x, y, z)` points.
+fn point_list(v: &Val, ctx: &str) -> Result<Vec<Vec3>, String> {
+    match v {
+        Val::List(items) => items
+            .iter()
+            .map(|it| match it {
+                Val::List(c) if c.len() == 2 => Ok(Vec3::new(c[0].as_num(ctx)?, c[1].as_num(ctx)?, 0.0)),
+                other => other.as_vec3(ctx),
+            })
+            .collect(),
+        _ => Err(format!("{ctx}: expected a list of points")),
+    }
+}
+
 fn mesh_list(items: Vec<Val>, ctx: &str) -> Result<Vec<PolyMesh>, String> {
     if items.is_empty() {
         return Err(format!("{ctx}: expected mesh, got an empty list"));
@@ -570,6 +584,11 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "pow" | "rand" => 2,
         "clamp" => 3,
         "bezier" => 2,
+        "spiral" => 3,
+        "scroll" => 3,
+        "wire" => 2,
+        "beads" => 2,
+        "filigree" => 2,
         "nurbs" | "bspline" => 3,
         "clearance" | "section" => 2,
         "features" | "facts" => 1,
@@ -710,6 +729,11 @@ const CALL_NAMES: &[&str] = &[
     "helix",
     "sweep",
     "text3d",
+    "spiral",
+    "scroll",
+    "wire",
+    "beads",
+    "filigree",
     "svg",
     "heightmap",
     "relief",
@@ -906,6 +930,11 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "pow" => &["base", "exp"],
         "rand" => &["i", "seed"],
         "bezier" => &["points", "pts", "segs", "segments"],
+        "spiral" => &["r0", "r1", "turns", "segs", "at", "rot"],
+        "scroll" => &["w", "width", "size", "turns", "kind", "segs", "at", "rot"],
+        "wire" => &["path", "paths", "r", "radius", "strands", "twist", "pitch", "closed", "k", "res"],
+        "beads" => &["path", "d", "diameter", "spacing", "closed", "k", "res"],
+        "filigree" => &["outline", "motif", "size", "wire", "frame", "rim", "strands", "granules", "k", "res"],
         "nurbs" | "bspline" => &[
             "points", "pts", "degree", "deg", "segs", "segments", "weights",
         ],
@@ -2150,6 +2179,50 @@ impl<'a> Parser<'a> {
                 let seed = rand_arg(get_num(1, "seed", Some(0.0))?, "seed", &ctx)?;
                 return Ok(Val::Num(seeded_rand(i, seed)));
             }
+            "spiral" | "scroll" => {
+                let segs = whole_count(kw.get("segs").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(32.0), &ctx)?.clamp(8, 128);
+                let pts = if name == "spiral" {
+                    let r0 = get_num_any(0, &["r0"], Some(0.0))?;
+                    let r1 = get_num_any(1, &["r1"], None)?;
+                    let turns = get_num_any(2, &["turns"], Some(3.0))?;
+                    if !(r1.is_finite() && r0 >= 0.0 && r1 > 0.0 && turns.is_finite() && turns.abs() > 0.0) {
+                        return Err(format!("{ctx}: needs r0 >= 0, r1 > 0 and turns != 0"));
+                    }
+                    let mut p = sculta_core::filigree::spiral(r0, r1, turns, segs);
+                    if turns < 0.0 {
+                        for q in &mut p {
+                            q.y = -q.y;
+                        }
+                    }
+                    p
+                } else {
+                    let w = get_num_any(0, &["w", "width", "size"], None)?;
+                    let turns = get_num_any(1, &["turns"], Some(1.5))?;
+                    let kind = kw.get("kind").or_else(|| pos.get(2)).map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("s");
+                    if !(w.is_finite() && w > 0.0 && turns > 0.0) {
+                        return Err(format!("{ctx}: needs width w > 0 and turns > 0"));
+                    }
+                    sculta_core::filigree::scroll(w, turns, kind, segs).map_err(|e| format!("{ctx}: {e}"))?
+                };
+                let rot = match kw.get("rot") {
+                    None => Vec3::ZERO,
+                    Some(Val::Num(a)) => Vec3::new(0.0, 0.0, *a),
+                    Some(v) => v.as_vec3(&ctx)?,
+                };
+                let at = kw.get("at").map(|v| v.as_vec3(&ctx)).transpose()?.unwrap_or(Vec3::ZERO);
+                let mut m = PolyMesh::new();
+                m.verts = pts;
+                m.rotate_deg(rot.x, rot.y, rot.z);
+                return Ok(Val::List(
+                    m.verts
+                        .into_iter()
+                        .map(|p| {
+                            let p = p + at;
+                            Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)])
+                        })
+                        .collect(),
+                ));
+            }
             "bezier" => {
                 let ctrl = kw
                     .get("points")
@@ -3239,6 +3312,102 @@ impl<'a> Parser<'a> {
                 };
                 sculta_core::relief::heightfield(&img, w, l, depth, base, invert, cells, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "wire" | "beads" | "filigree" => {
+                use sculta_core::filigree as fg;
+                let res = kw.get("res").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
+                let closed = kw.get("closed").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
+                let first = kw
+                    .get("path")
+                    .or_else(|| kw.get("paths"))
+                    .or_else(|| kw.get("outline"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing the path (a point list, e.g. scroll(10) or bezier([...]))"))?;
+                // One path, or a list of paths.
+                let paths: Vec<Vec<Vec3>> = match first {
+                    Val::List(items) if items.first().is_some_and(|it| matches!(it, Val::List(inner) if inner.first().is_some_and(|x| matches!(x, Val::List(_))))) => {
+                        items.iter().map(|it| point_list(it, &ctx)).collect::<Result<_, _>>()?
+                    }
+                    v => vec![point_list(v, &ctx)?],
+                };
+                let (strokes, beads, k) = match name {
+                    "wire" => {
+                        let r = get_num_any(1, &["r", "radius"], Some(0.3))?;
+                        let strands = whole_count(kw.get("strands").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0), &ctx)?;
+                        let pitch = kw.get("twist").or_else(|| kw.get("pitch")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(r * 6.0);
+                        if !(r > 0.0 && pitch > 0.0) {
+                            return Err(format!("{ctx}: r and twist must be positive"));
+                        }
+                        let mut st = Vec::new();
+                        for p in &paths {
+                            if strands >= 2 {
+                                st.extend(fg::twisted(p, closed, r, strands, pitch));
+                            } else {
+                                st.push(fg::Stroke { pts: p.clone(), r, closed });
+                            }
+                        }
+                        let k = kw.get("k").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(if strands >= 2 { r * 0.15 } else { r * 0.5 });
+                        (st, Vec::new(), k)
+                    }
+                    "beads" => {
+                        let d = get_num_any(1, &["d", "diameter"], Some(0.5))?;
+                        let spacing = kw.get("spacing").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(d * 1.05);
+                        if !(d > 0.0 && spacing > 0.0) {
+                            return Err(format!("{ctx}: d and spacing must be positive"));
+                        }
+                        let b: Vec<fg::Bead> = paths
+                            .iter()
+                            .flat_map(|p| fg::bead_points(p, closed, spacing))
+                            .map(|c| fg::Bead { c, r: d / 2.0 })
+                            .collect();
+                        let k = kw.get("k").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(d * 0.1);
+                        (Vec::new(), b, k)
+                    }
+                    _ => {
+                        let motif = kw.get("motif").map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("scroll");
+                        let size = kw.get("size").or_else(|| pos.get(1)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(4.0);
+                        let wire = kw.get("wire").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.25);
+                        let frame = kw.get("frame").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(wire * 1.4);
+                        let outline: Vec<(f64, f64)> = paths[0].iter().map(|p| (p.x, p.y)).collect();
+                        let mut st = fg::panel(&outline, motif, size, wire, frame).map_err(|e| format!("{ctx}: {e}"))?;
+                        let num = |key: &str, d: f64| -> Result<f64, String> {
+                            Ok(kw.get(key).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(d))
+                        };
+                        // Optional border: a twisted rope rim outside the frame, then a ring of granules.
+                        let rim = num("rim", 0.0)?;
+                        let strands = whole_count(num("strands", 3.0)?, &ctx)?;
+                        let gran = num("granules", 0.0)?;
+                        let mut edge = frame.max(wire);
+                        if rim > 0.0 {
+                            let path = fg::offset_outline(&outline, edge + rim * 0.8);
+                            st.extend(fg::twisted(&path, true, rim, strands.max(2), rim * 5.0));
+                            edge += rim * 1.6;
+                        }
+                        let mut beads = Vec::new();
+                        if gran > 0.0 {
+                            let path = fg::offset_outline(&outline, edge + gran * 0.4);
+                            beads = fg::bead_points(&path, true, gran * 1.25)
+                                .into_iter()
+                                .map(|c| fg::Bead { c, r: gran / 2.0 })
+                                .collect();
+                        }
+                        let k = num("k", wire * 0.5)?;
+                        (st, beads, k)
+                    }
+                };
+                if !(k.is_finite() && k >= 0.0) {
+                    return Err(format!("{ctx}: k must be >= 0"));
+                }
+                let (m, info) = fg::build(&strokes, &beads, k, res, sculta_core::organic::DEFAULT_MAX_CELLS, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                if info.coarsened {
+                    self.scene.push_warning(format!(
+                        "{ctx}: the piece needs too many voxels at this detail; used res={:.4}. Wires thinner than about {:.3} will look faceted",
+                        info.res,
+                        info.res * 2.5
+                    ));
+                }
+                m
             }
             "text3d" | "text" => {
                 let txt = kw
