@@ -168,7 +168,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,weight,design_report)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -183,6 +183,19 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "decal_anchor" | "anchor" => Some("decal_anchor(name, size=(w,h[,d]), at=(x,y,z), normal=(0,0,1), up=(0,1,0), mode=)"),
         "vcolor" | "bake_color" => Some("vcolor(color=(r,g,b), low=, high=, axis=z, sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
+        "gem" => Some("gem(\"round\", size=1.0, stone=\"diamond\", w=, l=, h=, ct=)"),
+        "gems" => Some("gems() or gems(part)"),
+        "gem_overlap" => Some("gem_overlap(gap=0.0) or gem_overlap(part, gap=)"),
+        "distribute" => Some("distribute(gem, path, n=12, size=, sizes=[(qty, size),...], start=0, end=100, spacing=, tilt=0, rotation=0, offset=0, up=)"),
+        "size_curve" => Some("size_curve(size=7, fmt=\"us\") or size_curve(diameter=17.35); start=\"top\"|\"bottom\", segs=128"),
+        "ring_size" => Some("ring_size(size=7, fmt=\"us\") or ring_size(diameter=) or ring_size(circumference=) or ring_size(band) to measure"),
+        "curve_length" => Some("curve_length(path)"),
+        "weight" => Some("weight(part, metal=\"yellow gold 18k\") or weight(parts=[...], density=g/cm3); default: every part without gems"),
+        "design_report" => Some("design_report(metal=\"yellow gold 14k\", ring=band, parts=[...], json=false)"),
+        "cutter" | "cutters" => Some("cutter(gems, hole=true, handle=true, seat=0, curve_seat=, detail=)"),
+        "prongs" => Some("prongs(gems, n=, d=, top=, bottom=, position=deg, intersection=%, symmetry=, bump=0.5, taper=0)"),
+        "microprongs" | "microprong" => Some("microprongs(gems, side=true, between=true, closed=false, side_w=, side_h=, wedge=, between_w=, between_h=, tilt=, bevel_bottom=50, path=, channel=true, channel_d=)"),
+        "auto_prongs" => Some("auto_prongs(gems, size=0.4, height=0.2, gap=0.6, max_gap=0.5, merge=0.3, uniformity=0.5)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load_scene" => Some("load_scene(\"path.glb\", yup=)"),
@@ -237,7 +250,31 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Pass `scene: true` to MCP `export` (or `--scene` in `sculta eval` / `sculta render` / `sculta draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
+        "jewel" | "jewelry" | "gems" => Ok(
+            "Sculta-Pipe // Jewelry (ported from JewelCraft; start with units(\"mm\")):\n\
+             - `gem(\"round\", size=1.5, stone=\"diamond\", w=, l=, h=, ct=)` — faceted gem, girdle at origin, table +Z, stone-colored. Cuts: round oval cushion pear marquise princess baguette square emerald asscher radiant flanders octagon heart trillion trilliant triangle. Stones: diamond ruby sapphire emerald amethyst aquamarine citrine cubic_zirconia garnet morganite peridot quartz spinel tanzanite topaz tourmaline zircon alexandrite. `size` scales uniformly (diameter of round, length of others); `w`/`l`/`h` set width/length/depth; `ct=` sizes a round diamond by carats.\n\
+             - Gems keep their identity through move/rot/scale, `at=[...]` batches and `add()`, so `pave = gem(\"round\", 1.3, at=[...])` is one part holding many stones.\n\
+             - `gems()` / `gems(part)` — JewelCraft-style table (stone, cut, size, qty, carats); returns total ct.\n\
+             - `gem_overlap(gap=0.1)` / `gem_overlap(part, gap=)` — lists gem pairs closer than `gap` mm at the girdle (negative = overlapping); returns the pair count.\n\
+             - Gems export in glTF node `extras.sculta.gems` (cut, stone, size_mm, ct, origin).\n\
+             Settings (one per gem in the part, JewelCraft presets per cut and size; lengths in model units):\n\
+             - `cutter(gems, hole=true, handle=true, seat=0, curve_seat=, detail=)` — seat cutter; `band | cut(cutter(stones))`.\n\
+             - `prongs(gems, n=, d=, top=, bottom=, position=deg, intersection=%, alignment=deg, symmetry=, pivot=deg, bump=0.5, taper=0, detail=)` — n= gives n prongs unless symmetry=true mirrors them.\n\
+             - `microprongs(gems, side=true, between=true, closed=false, side_w=, side_l=, side_h=, wedge=, between_w=, between_l=, between_h=, tilt=, rotation=, bevel_top=%, bevel_bottom=%, segs=)` — side cutters per gem and gap cutters between consecutive gems.\n\
+             - `auto_prongs(gems, size=0.4, height=0.2, gap=0.6, max_gap=0.5, merge=0.3, uniformity=0.5, step=0.025)` — shared prongs between neighbouring gems.\n\
+             Layout:\n\
+             - `ring_size(size=7, fmt=\"us\")` (fmt us uk ch jp hk; or `diameter=` / `circumference=`) — prints the size in every system; returns the inner diameter.\n\
+             - `size_curve(size=7, fmt=\"us\")` / `size_curve(diameter=17.35)` — closed circle point list in the XZ plane, starting at the top (`start=\"bottom\"`), `segs=128`.\n\
+             - `distribute(gem, path, n=12, size=, sizes=[(qty, size), ...], start=0, end=100, spacing=, tilt=0, rotation=0, offset=0, up=)` — copies one gem along a point list (`size_curve()`, `bezier()`, ...) like JewelCraft's Distribute on Curve: `start`/`end` in percent of the length (a full closed loop spreads evenly), `spacing=` switches to fixed girdle gaps, `tilt=-90` faces gems outward on a size curve.\n\
+             - `curve_length(path)` — length of a point list.\n\
+             - `microprongs(row, path=curve, channel=true, channel_d=, channel_offset=)` — with `path=`, cutters follow the curve and a round channel runs under the row.\n\
+             Reports:\n\
+             - `weight(part, metal=\"yellow gold 18k\")` or `density=` g/cm³ — grams (no part: every part without gems). Metals: yellow/white/rose gold 24K-10K, platinum 950/900, palladium 950, silver sterling, brass, bronze, steel, titanium.\n\
+             - `ring_size(band)` — measures the finger hole (axis X, Y or Z) and prints US/UK/CH/JP/HK sizes; returns the inner diameter.\n\
+             - `design_report(metal=\"yellow gold 14k\", ring=band, parts=[\"band\", ...], json=false)` — gems, overlap warnings, metal weight per part, ring size, dimensions; returns total grams. `json=true` adds JewelCraft's report JSON.\n\
+             - CLI `sculta eval --gem-map map.svg [--gem-map-view auto|top|front|...]` — gem outlines coloured by kind with a legend."
+        ),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, jewel)")),
     }
 }
 

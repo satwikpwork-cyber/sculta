@@ -621,6 +621,15 @@ impl Scene {
                 .collect();
             sculta_meta["decal_anchors"] = serde_json::Value::Array(list);
         }
+        if !local_mesh.gems().is_empty() {
+            let mpu = self.unit.meters_per_unit();
+            let list: Vec<serde_json::Value> = local_mesh
+                .gems()
+                .iter()
+                .map(|g| g.to_gltf_json(yup, mpu))
+                .collect();
+            sculta_meta["gems"] = serde_json::Value::Array(list);
+        }
         serde_json::json!({ "sculta": sculta_meta })
     }
 
@@ -694,7 +703,11 @@ impl Scene {
             || self
                 .parts
                 .values()
-                .any(|e| e.mesh.pivot.is_some() || !e.mesh.decal_anchors().is_empty())
+                .any(|e| {
+                    e.mesh.pivot.is_some()
+                        || !e.mesh.decal_anchors().is_empty()
+                        || !e.mesh.gems().is_empty()
+                })
         {
             opts.deduplicate = false;
         }

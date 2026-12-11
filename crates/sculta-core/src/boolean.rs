@@ -1744,6 +1744,11 @@ impl<'a> PreparedCsgA<'a> {
         for anchor in b.decal_anchors() {
             m.add_decal_anchor(anchor.clone());
         }
+        if matches!(op, BoolOp::Union) {
+            for gem in b.gems() {
+                m.add_gem(gem.clone());
+            }
+        }
         if !self.a.surfaces.is_empty() || !b.surfaces.is_empty() {
             m.surfaces.reserve(self.a.surfaces.len() + b.surfaces.len());
             m.surfaces.extend_from_slice(&self.a.surfaces);

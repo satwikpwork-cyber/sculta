@@ -591,6 +591,15 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "sweep" => 2,
         "text3d" | "text" => 3,
         "gear" => 5,
+        "gem" => 3,
+        "gems" => 1,
+        "gem_overlap" => 2,
+        "distribute" => 2,
+        "size_curve" | "ring_size" => 1,
+        "curve_length" => 1,
+        "weight" => 1,
+        "design_report" => 0,
+        "cutter" | "cutters" | "prongs" | "microprongs" | "microprong" | "auto_prongs" => 1,
         "load_scene" | "load_solid" => 2,
         "load" | "import" => 2,
         "pivot" => 2,
@@ -697,6 +706,21 @@ const CALL_NAMES: &[&str] = &[
     "text3d",
     "text",
     "gear",
+    "gem",
+    "gems",
+    "gem_overlap",
+    "distribute",
+    "size_curve",
+    "ring_size",
+    "curve_length",
+    "weight",
+    "design_report",
+    "cutter",
+    "cutters",
+    "prongs",
+    "microprongs",
+    "microprong",
+    "auto_prongs",
     "load",
     "import",
     "load_scene",
@@ -896,6 +920,33 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
         "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
         "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
+        "gem" => &["cut", "size", "stone", "w", "width", "l", "length", "h", "depth", "ct", "rot", "rotate", "at", "center", "z0"],
+        "gems" => &["part", "p"],
+        "gem_overlap" => &["part", "p", "gap"],
+        "distribute" => &[
+            "gem", "path", "n", "count", "size", "sizes", "start", "end", "spacing", "gap", "tilt", "rot_x",
+            "rotation", "rot_z", "offset", "loc_z", "up",
+        ],
+        "size_curve" => &["size", "fmt", "format", "diameter", "d", "circumference", "start", "segs", "segments"],
+        "ring_size" => &["size", "fmt", "format", "diameter", "d", "circumference", "part"],
+        "weight" => &["part", "parts", "metal", "density"],
+        "design_report" => &["metal", "density", "ring", "parts", "json"],
+        "curve_length" => &["path"],
+        "cutter" | "cutters" => &["gems", "hole", "handle", "seat", "curve_seat", "detail", "segs"],
+        "prongs" => &[
+            "gems", "n", "count", "d", "diameter", "top", "bottom", "position", "intersection",
+            "alignment", "symmetry", "pivot", "bump", "taper", "detail", "segs",
+        ],
+        "microprongs" | "microprong" => &[
+            "gems", "between", "side", "closed", "side_w", "side_l", "side_h", "wedge",
+            "side_offset", "between_w", "between_l", "between_h", "between_wedge",
+            "between_offset", "tilt", "rotation", "bevel_top", "bevel_bottom", "bevel_wedge",
+            "segs", "path", "up", "channel", "channel_d", "channel_diameter", "channel_offset",
+        ],
+        "auto_prongs" => &[
+            "gems", "size", "height", "gap", "max_gap", "merge", "uniformity", "step", "bump",
+            "taper", "detail", "segs",
+        ],
         "load_scene" | "load_solid" => &["path", "yup"],
         "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
         "pivot" => &["mode", "at"],
@@ -994,6 +1045,7 @@ struct Parser<'a> {
     consumed_reads: Vec<String>,
     refined_reads: Vec<String>,
     invariant_err: Option<crate::LangError>,
+    gem_unit_warned: bool,
 }
 
 #[inline]
@@ -2117,6 +2169,205 @@ impl<'a> Parser<'a> {
                         .collect(),
                 ));
             }
+            "weight" | "design_report" => {
+                use sculta_core::jewel::report as jr;
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                let metal_name = kw.get("metal").map(|v| v.as_str(&ctx)).transpose()?;
+                let density = kw.get("density").map(|v| v.as_num(&ctx)).transpose()?;
+                let custom;
+                let metal: &jr::Metal = match (metal_name, density) {
+                    (Some(_), Some(_)) => return Err(format!("{ctx}: give metal= or density=, not both")),
+                    (_, Some(d)) => {
+                        if !(d.is_finite() && d > 0.0) {
+                            return Err(format!("{ctx}: density must be positive (g/cm³)"));
+                        }
+                        custom = jr::Metal { name: "custom", composition: "", density: d };
+                        &custom
+                    }
+                    (Some(n), None) => jr::metal(n).map_err(|e| format!("{ctx}: {e}"))?,
+                    (None, None) => jr::metal("Yellow Gold 14K").map_err(|e| format!("{ctx}: {e}"))?,
+                };
+                // Metal parts: the ones named (part / parts=), else every scene part without gems.
+                let mut named: Vec<(String, Arc<PolyMesh>)> = Vec::new();
+                let first = if name == "weight" {
+                    pos.first().map(|v| (v, arg_names.pos.first().and_then(|o| o.clone())))
+                } else {
+                    None
+                };
+                let first = first.or_else(|| kw.get("part").map(|v| (v, arg_names.kw.get("part").cloned())));
+                if let Some((v, n)) = first {
+                    named.push((n.unwrap_or_else(|| "part".into()), Arc::new(v.as_mesh(&ctx)?)));
+                }
+                if let Some(v) = kw.get("parts") {
+                    let Val::List(items) = v else {
+                        return Err(format!("{ctx}: parts must be a list of part names or parts"));
+                    };
+                    for (i, it) in items.iter().enumerate() {
+                        match it {
+                            Val::Str(n) => named.push((
+                                n.clone(),
+                                self.scene.get_part(n).map_err(|e| format!("{ctx}: {e}")).map(Arc::clone)?,
+                            )),
+                            other => named.push((format!("part {}", i + 1), Arc::new(other.as_mesh(&ctx)?))),
+                        }
+                    }
+                }
+                let mut names = self.scene.part_names();
+                names.sort();
+                if named.is_empty() {
+                    for n in &names {
+                        if let Ok(m) = self.scene.get_part(n) {
+                            if m.gems().is_empty() && !m.faces.is_empty() {
+                                named.push((n.clone(), Arc::clone(m)));
+                            }
+                        }
+                    }
+                }
+                if name == "weight" {
+                    if named.is_empty() {
+                        return Err(format!("{ctx}: no metal parts to weigh"));
+                    }
+                    let v3 = mpu.powi(3);
+                    let mut note = String::new();
+                    let mut total_vol = 0.0;
+                    for (n, m) in &named {
+                        let vol = jr::mesh_volume(m) * v3;
+                        total_vol += vol;
+                        note.push_str(&format!("\n  {n}: {:.2} g ({vol:.2} mm³)", jr::weight_g(vol, metal.density)));
+                    }
+                    let grams = jr::weight_g(total_vol, metal.density);
+                    let label = if metal.name == "custom" { format!("{} g/cm³", metal.density) } else { format!("{} ({} g/cm³)", metal.name, metal.density) };
+                    self.scene.push_note(format!("weight: {grams:.2} g in {label}{}", if named.len() > 1 { note } else { String::new() }));
+                    return Ok(Val::Num(grams));
+                }
+                let mut gems = Vec::new();
+                let mut bb = sculta_core::math::Aabb::empty();
+                for n in &names {
+                    if let Ok(m) = self.scene.get_part(n) {
+                        gems.extend_from_slice(m.gems());
+                        let b = m.aabb();
+                        if b.is_valid() {
+                            bb.include(b.min);
+                            bb.include(b.max);
+                        }
+                    }
+                }
+                let ring = match kw.get("ring") {
+                    Some(v) => Some((
+                        arg_names.kw.get("ring").cloned().unwrap_or_else(|| "ring".into()),
+                        Arc::new(v.as_mesh(&ctx)?),
+                    )),
+                    None => None,
+                };
+                let dims = bb.is_valid().then(|| {
+                    let e = (bb.max - bb.min) * mpu;
+                    [e.x, e.y, e.z].map(|v| (v * 100.0).round() / 100.0)
+                });
+                let metal_parts: Vec<(String, &PolyMesh)> = named.iter().map(|(n, m)| (n.clone(), m.as_ref())).collect();
+                let rep = jr::DesignReport::build(
+                    &gems,
+                    &metal_parts,
+                    Some(metal),
+                    ring.as_ref().map(|(n, m)| (n.clone(), m.as_ref())),
+                    dims,
+                    mpu,
+                );
+                self.scene.push_note(rep.to_text());
+                if kw.get("json").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false) {
+                    self.scene.push_note(format!("design_report json: {}", rep.to_json()));
+                }
+                let total = rep.weights.last().map_or(0.0, |w| w.grams);
+                return Ok(Val::Num(total));
+            }
+            "size_curve" | "ring_size" => {
+                use sculta_core::jewel::layout as jl;
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                if name == "ring_size" {
+                    let part = match pos.first() {
+                        Some(v @ Val::Mesh(_)) => Some((v, arg_names.pos.first().and_then(|o| o.clone()))),
+                        _ => kw.get("part").map(|v| (v, arg_names.kw.get("part").cloned())),
+                    };
+                    if let Some((v, n)) = part {
+                        let m = v.as_mesh(&ctx)?;
+                        let n = n.unwrap_or_else(|| "part".into());
+                        let bore = sculta_core::jewel::report::ring_bore(&m)
+                            .ok_or_else(|| format!("{ctx}: '{n}' has no finger hole to measure (the hole must run along X, Y or Z)"))?;
+                        // Rounded to 0.01 mm before sizing, as JewelCraft's report does.
+                        let dia_mm = (bore.diameter * mpu * 100.0).round() / 100.0;
+                        let sizes: Vec<String> = sculta_core::jewel::report::ring_sizes(dia_mm)
+                            .into_iter()
+                            .map(|(f, s)| format!("{f} {s}"))
+                            .collect();
+                        self.scene.push_note(format!(
+                            "ring_size({n}): inner diameter {dia_mm:.2} mm, circumference {:.2} mm ({})",
+                            dia_mm * std::f64::consts::PI,
+                            sizes.join(", ")
+                        ));
+                        return Ok(Val::Num((bore.diameter * 1e4).round() / 1e4));
+                    }
+                }
+                let fmt = jl::RingFormat::parse(
+                    kw.get("fmt").or_else(|| kw.get("format")).map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("us"),
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?;
+                let size_arg = kw.get("size").or_else(|| pos.first());
+                let given = [size_arg.is_some(), kw.contains_key("diameter") || kw.contains_key("d"), kw.contains_key("circumference")]
+                    .iter()
+                    .filter(|b| **b)
+                    .count();
+                if given != 1 {
+                    return Err(format!("{ctx}: give one of size= (with fmt=), diameter= or circumference="));
+                }
+                // Circumference in mm.
+                let cir_mm = if let Some(v) = size_arg {
+                    let s = match v {
+                        Val::Str(s) => s.clone(),
+                        _ => format!("{}", v.as_num(&ctx)?),
+                    };
+                    jl::size_to_circumference(&s, fmt).map_err(|e| format!("{ctx}: {e}"))?
+                } else if let Some(v) = kw.get("diameter").or_else(|| kw.get("d")) {
+                    v.as_num(&ctx)? * mpu * std::f64::consts::PI
+                } else {
+                    kw["circumference"].as_num(&ctx)? * mpu
+                };
+                if !(cir_mm.is_finite() && cir_mm > 0.0) {
+                    return Err(format!("{ctx}: the ring size must be positive"));
+                }
+                let dia_mm = cir_mm / std::f64::consts::PI;
+                if name == "ring_size" {
+                    let sizes: Vec<String> = [jl::RingFormat::Us, jl::RingFormat::Uk, jl::RingFormat::Ch, jl::RingFormat::Jp, jl::RingFormat::Hk]
+                        .iter()
+                        .map(|f| format!("{} {}", f.label(), jl::circumference_to_size(cir_mm, *f).unwrap_or_else(|| "-".into())))
+                        .collect();
+                    self.scene.push_note(format!(
+                        "ring_size: diameter {dia_mm:.2} mm, circumference {cir_mm:.2} mm ({})",
+                        sizes.join(", ")
+                    ));
+                    return Ok(Val::Num((dia_mm / mpu * 1e4).round() / 1e4));
+                }
+                let segs = whole_count(get_num_any(usize::MAX, &["segs", "segments"], Some(128.0))?, &ctx)?;
+                warn_if_clamped(self.scene, "size_curve", "segs", segs, 16, 512);
+                let start_bottom = match kw.get("start").map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("top") {
+                    "top" => false,
+                    "bottom" => true,
+                    o => return Err(format!("{ctx}: start must be \"top\" or \"bottom\" (got \"{o}\")")),
+                };
+                let pts = jl::size_curve(dia_mm / mpu, segs.clamp(16, 512), start_bottom);
+                return Ok(Val::List(
+                    pts.into_iter()
+                        .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))
+                        .collect(),
+                ));
+            }
+            "curve_length" => {
+                let pts = kw
+                    .get("path")
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing path (a point list)"))?
+                    .as_vec3_list(&ctx)?;
+                let len: f64 = pts.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+                return Ok(Val::Num(len));
+            }
             "clearance" => {
                 let (ma, a_name) = if let Some(v) = pos.first() {
                     (
@@ -2155,6 +2406,55 @@ impl<'a> Parser<'a> {
                 let rep = sculta_core::spatial::clearance(&ma, &mb);
                 self.scene.push_note(rep.summary(a_name, b_name));
                 return Ok(Val::Num(rep.min_distance));
+            }
+            "gems" | "gem_overlap" => {
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                let part_arg = pos
+                    .first()
+                    .map(|v| (v, arg_names.pos.first().and_then(|o| o.as_deref())))
+                    .or_else(|| {
+                        kw.get("part")
+                            .map(|v| (v, arg_names.kw.get("part").map(String::as_str)))
+                    })
+                    .or_else(|| kw.get("p").map(|v| (v, arg_names.kw.get("p").map(String::as_str))));
+                let (gems, label) = if let Some((v, n)) = part_arg {
+                    (v.as_mesh(&ctx)?.gems().to_vec(), n.unwrap_or("part").to_string())
+                } else {
+                    let mut all = Vec::new();
+                    for part in self.scene.part_names() {
+                        if let Ok(m) = self.scene.get_part(&part) {
+                            all.extend_from_slice(m.gems());
+                        }
+                    }
+                    (all, "scene".to_string())
+                };
+                if name == "gems" {
+                    let rows = sculta_core::jewel::gem_table(&gems, mpu);
+                    self.scene
+                        .push_note(sculta_core::jewel::gem_table_summary(&label, &rows));
+                    let total: f64 = rows.iter().map(|r| r.ct_sum).sum();
+                    return Ok(Val::Num((total * 1000.0).round() / 1000.0));
+                }
+                // Gap threshold in mm, like JewelCraft's spacing overlay (0 = touching counts as OK).
+                let gap_mm = get_num_any(1, &["gap"], Some(0.0))?;
+                let pairs = sculta_core::jewel::gem_overlaps(&gems, gap_mm / mpu);
+                let mut note = format!(
+                    "gem_overlap({label}, gap={gap_mm}mm): {} pair(s) closer than {gap_mm} mm among {} gem(s)",
+                    pairs.len(),
+                    gems.len()
+                );
+                for (i, j, gap) in pairs.iter().take(12) {
+                    let (a, b) = (&gems[*i], &gems[*j]);
+                    note.push_str(&format!(
+                        "\n  #{i} at ({:.2},{:.2},{:.2}) ~ #{j} at ({:.2},{:.2},{:.2}): gap {:.3} mm",
+                        a.origin.x, a.origin.y, a.origin.z, b.origin.x, b.origin.y, b.origin.z, gap * mpu
+                    ));
+                }
+                if pairs.len() > 12 {
+                    note.push_str(&format!("\n  ... {} more", pairs.len() - 12));
+                }
+                self.scene.push_note(note);
+                return Ok(Val::Num(pairs.len() as f64));
             }
             "section" => {
                 let (m, part_name) = if let Some(v) = pos.first() {
@@ -2863,6 +3163,314 @@ impl<'a> Parser<'a> {
                 let bore = get_num_any(4, &["bore", "bore_r"], Some(0.0))?;
                 sculta_core::primitives::make_gear(teeth, module, h, pa, bore, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "cutter" | "cutters" | "prongs" | "microprongs" | "microprong" | "auto_prongs" => {
+                use sculta_core::jewel::settings as js;
+                let src = kw
+                    .get("gems")
+                    .or_else(|| pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing the gems part (e.g. {name}(stones))"))?
+                    .as_mesh(&ctx)?;
+                let gems = src.gems().to_vec();
+                if gems.is_empty() {
+                    return Err(format!("{ctx}: the part holds no gems (make them with gem())"));
+                }
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                let num = |k: &str| -> Result<Option<f64>, String> {
+                    kw.get(k).map(|v| v.as_num(&ctx)).transpose()
+                };
+                let flag = |k: &str| -> Result<Option<bool>, String> {
+                    kw.get(k).map(|v| v.as_bool(&ctx)).transpose()
+                };
+                let count = |k: &str| -> Result<Option<usize>, String> {
+                    num(k)?.map(|x| whole_count(x, &ctx)).transpose()
+                };
+                // Lengths come in model units; JewelCraft works in mm.
+                let mm = |k: &str| -> Result<Option<f64>, String> { Ok(num(k)?.map(|x| x * mpu)) };
+                let detail = match count("detail")? {
+                    Some(d) => Some(d),
+                    None => count("segs")?,
+                };
+                if let Some(d) = detail {
+                    if !(3..=256).contains(&d) {
+                        return Err(format!("{ctx}: detail must be in 3..=256 (got {d})"));
+                    }
+                }
+                match name {
+                    "cutter" | "cutters" => {
+                        let (hole, handle) = (flag("hole")?, flag("handle")?);
+                        let (seat, curve) = (num("seat")?, flag("curve_seat")?);
+                        if let Some(s) = seat {
+                            if !(0.0..=1.0).contains(&s) {
+                                return Err(format!("{ctx}: seat is a depth factor in 0..1 (got {s})"));
+                            }
+                        }
+                        let edit = move |p: &mut js::CutterParams, _d: [f64; 3]| {
+                            if let Some(h) = hole {
+                                p.set_hole(h);
+                            }
+                            if let Some(h) = handle {
+                                p.set_handle(h);
+                            }
+                            if let Some(s) = seat {
+                                p.seat_depth = s;
+                            }
+                            if let Some(c) = curve {
+                                p.use_curve_seat = c;
+                            }
+                            if let Some(d) = detail {
+                                p.detalization = d.max(12);
+                            }
+                        };
+                        js::make_cutters(&gems, mpu, &edit, op_id).map_err(|e| format!("{ctx}: {e}"))?
+                    }
+                    "prongs" => {
+                        let n = match count("n")? {
+                            Some(n) => Some(n),
+                            None => count("count")?,
+                        };
+                        let d = match mm("d")? {
+                            Some(d) => Some(d),
+                            None => mm("diameter")?,
+                        };
+                        let (top, bottom) = (mm("top")?, mm("bottom")?);
+                        let deg = |k: &str| -> Result<Option<f64>, String> { Ok(num(k)?.map(f64::to_radians)) };
+                        let (position, alignment, pivot) = (deg("position")?, deg("alignment")?, deg("pivot")?);
+                        let inter = num("intersection")?;
+                        // An explicit prong count means that many prongs unless symmetry= says otherwise.
+                        let sym = match flag("symmetry")? {
+                            Some(v) => Some(v),
+                            None if n.is_some() => Some(false),
+                            None => None,
+                        };
+                        let (bump, taper) = (num("bump")?, num("taper")?);
+                        if n == Some(0) {
+                            return Err(format!("{ctx}: n must be at least 1"));
+                        }
+                        let edit = move |p: &mut js::ProngParams, _d: [f64; 3]| {
+                            if let Some(v) = n { p.number = v; }
+                            if let Some(v) = d { p.diameter = v; }
+                            if let Some(v) = top { p.z1 = v; }
+                            if let Some(v) = bottom { p.z2 = v; }
+                            if let Some(v) = position { p.position = v; }
+                            if let Some(v) = alignment { p.alignment = v; }
+                            if let Some(v) = pivot { p.symmetry_pivot = v; }
+                            if let Some(v) = inter { p.intersection = v; }
+                            if let Some(v) = sym { p.use_symmetry = v; }
+                            if let Some(v) = bump { p.bump_scale = v; }
+                            if let Some(v) = taper { p.taper = v; }
+                            if let Some(v) = detail { p.detalization = v; }
+                        };
+                        js::make_prongs(&gems, mpu, &edit, op_id).map_err(|e| format!("{ctx}: {e}"))?
+                    }
+                    "microprongs" | "microprong" => {
+                        let vals = [
+                            mm("side_w")?, mm("side_l")?, mm("side_h")?, mm("wedge")?, mm("side_offset")?,
+                            mm("between_w")?, mm("between_l")?, mm("between_h")?, mm("between_wedge")?,
+                            mm("between_offset")?,
+                        ];
+                        let (tilt, rotz) = (num("tilt")?.map(f64::to_radians), num("rotation")?.map(f64::to_radians));
+                        let (bt, bb, bw) = (num("bevel_top")?, num("bevel_bottom")?, num("bevel_wedge")?);
+                        let (between, side, closed) = (flag("between")?, flag("side")?, flag("closed")?);
+                        let segs = count("segs")?;
+                        let channel = flag("channel")?;
+                        let channel_d = match mm("channel_d")? {
+                            Some(v) => Some(v),
+                            None => mm("channel_diameter")?,
+                        };
+                        let channel_off = mm("channel_offset")?;
+                        let path = match kw.get("path") {
+                            Some(v) => {
+                                let up = kw.get("up").map(|u| u.as_vec3(&ctx)).transpose()?;
+                                Some(
+                                    sculta_core::jewel::layout::Path::new(&v.as_vec3_list(&ctx)?, up)
+                                        .map_err(|e| format!("{ctx}: {e}"))?,
+                                )
+                            }
+                            None => None,
+                        };
+                        if path.is_none() && (channel == Some(true) || channel_d.is_some() || channel_off.is_some()) {
+                            return Err(format!("{ctx}: the channel follows a path; pass path= (the curve the gems were distributed on)"));
+                        }
+                        let edit = move |p: &mut js::MicroprongParams| {
+                            let slots: [&mut f64; 10] = [
+                                &mut p.side_x, &mut p.side_y, &mut p.side_z1, &mut p.side_z2, &mut p.side_loc_z,
+                                &mut p.between_x, &mut p.between_y, &mut p.between_z1, &mut p.between_z2,
+                                &mut p.between_loc_z,
+                            ];
+                            for (slot, v) in slots.into_iter().zip(vals) {
+                                if let Some(v) = v { *slot = v; }
+                            }
+                            if let Some(v) = tilt { p.rot_x = v; }
+                            if let Some(v) = rotz { p.rot_z = v; }
+                            if let Some(v) = bt { p.bevel_top = v.clamp(0.0, 50.0); }
+                            if let Some(v) = bb { p.bevel_btm = v.clamp(0.0, 50.0); }
+                            if let Some(v) = bw { p.bevel_wedge = v.clamp(0.0, 100.0); }
+                            if let Some(v) = between { p.use_between = v; }
+                            if let Some(v) = side { p.use_side = v; }
+                            if let Some(v) = closed { p.closed = v; }
+                            if let Some(v) = segs { p.bevel_segments = v.max(1); }
+                            if let Some(v) = channel { p.use_channel = v; }
+                            if let Some(v) = channel_d { p.channel_diameter = v.max(0.0); }
+                            if let Some(v) = channel_off { p.channel_loc_z = v; }
+                        };
+                        match &path {
+                            Some(path) => js::make_microprongs_on_path(&gems, path, mpu, &edit, op_id),
+                            None => js::make_microprongs(&gems, mpu, &edit, op_id),
+                        }
+                        .map_err(|e| format!("{ctx}: {e}"))?
+                    }
+                    _ => {
+                        let mut p = js::AutoProngParams::default();
+                        if let Some(v) = num("size")? { p.size_ratio = v.clamp(0.1, 0.5); }
+                        if let Some(v) = num("height")? { p.height_ratio = v.clamp(0.1, 1.0); }
+                        if let Some(v) = num("gap")? { p.gap = v.clamp(0.1, 1.0); }
+                        if let Some(v) = mm("max_gap")? { p.max_gap = v.max(0.0); }
+                        if let Some(v) = mm("merge")? { p.merge_distance = v.max(0.0); }
+                        if let Some(v) = num("uniformity")? { p.uniformity = v.clamp(0.0, 1.0); }
+                        if let Some(v) = mm("step")? { p.size_step = v.max(0.001); }
+                        if let Some(v) = num("bump")? { p.bump_scale = v; }
+                        if let Some(v) = num("taper")? { p.taper = v.max(0.0); }
+                        if let Some(d) = detail { p.detalization = d; }
+                        let m = js::make_auto_prongs(&gems, mpu, &p, op_id).map_err(|e| format!("{ctx}: {e}"))?;
+                        if m.faces.is_empty() {
+                            return Err(format!("{ctx}: no gem pairs within max_gap; raise max_gap= or move the gems closer"));
+                        }
+                        m
+                    }
+                }
+            }
+            "gem" => {
+                let cut_name = kw
+                    .get("cut")
+                    .or_else(|| pos.first())
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("round");
+                let stone_name = kw
+                    .get("stone")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("diamond");
+                let opt = |keys: &[&str]| -> Result<Option<f64>, String> {
+                    keys.iter()
+                        .find_map(|k| kw.get(*k))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()
+                };
+                let mut size = sculta_core::jewel::GemSize {
+                    size: match kw.get("size").or_else(|| pos.get(1)) {
+                        Some(v) => Some(v.as_num(&ctx)?),
+                        None => None,
+                    },
+                    w: opt(&["w", "width"])?,
+                    l: opt(&["l", "length"])?,
+                    h: opt(&["h", "depth"])?,
+                };
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                if let Some(ct) = opt(&["ct"])? {
+                    let is_round_diamond = sculta_core::jewel::cut(cut_name).is_some_and(|c| c.key == "ROUND")
+                        && sculta_core::jewel::stone(stone_name).is_some_and(|s| s.key == "DIAMOND");
+                    if !is_round_diamond {
+                        return Err(format!("{ctx}: ct= sizing is for round diamonds only; give size= instead"));
+                    }
+                    if size.size.is_some() {
+                        return Err(format!("{ctx}: give either size= or ct=, not both"));
+                    }
+                    if !(ct.is_finite() && ct > 0.0) {
+                        return Err(format!("{ctx}: ct must be positive"));
+                    }
+                    size.size = Some(sculta_core::jewel::round_diamond_ct_to_mm(ct) / mpu);
+                }
+                if (mpu - 1.0).abs() > 1e-9 && !self.gem_unit_warned {
+                    self.gem_unit_warned = true;
+                    self.scene.push_warning(format!(
+                        "gem: sizes are in model units ({}); jewelry is usually modeled with units(\"mm\") first",
+                        self.scene.unit.symbol()
+                    ));
+                }
+                sculta_core::jewel::make_gem(cut_name, stone_name, size, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "distribute" => {
+                use sculta_core::jewel::layout as jl;
+                let proto = kw
+                    .get("gem")
+                    .or_else(|| pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing the gem to copy (e.g. distribute(g, path, n=12))"))?
+                    .as_mesh(&ctx)?;
+                let Some(g0) = proto.gems().first().cloned() else {
+                    return Err(format!("{ctx}: the first argument holds no gem (make it with gem())"));
+                };
+                if proto.gems().len() > 1 {
+                    return Err(format!("{ctx}: the first argument must hold exactly one gem"));
+                }
+                let pts = kw
+                    .get("path")
+                    .or_else(|| pos.get(1))
+                    .ok_or_else(|| format!("{ctx}: missing the path (a point list: size_curve(), bezier(), ...)"))?
+                    .as_vec3_list(&ctx)?;
+                let opt = |keys: &[&str]| -> Result<Option<f64>, String> {
+                    keys.iter().find_map(|k| kw.get(*k)).map(|v| v.as_num(&ctx)).transpose()
+                };
+                let mut sizes = Vec::new();
+                if let Some(v) = kw.get("sizes") {
+                    if kw.contains_key("n") || kw.contains_key("count") || kw.contains_key("size") {
+                        return Err(format!("{ctx}: give sizes=[(qty, size), ...] or n= with size=, not both"));
+                    }
+                    let Val::List(items) = v else {
+                        return Err(format!("{ctx}: sizes must be a list of (qty, size) pairs"));
+                    };
+                    for it in items {
+                        match it {
+                            Val::List(p) if p.len() == 2 => {
+                                let q = whole_count(p[0].as_num(&ctx)?, &ctx)?;
+                                let s = p[1].as_num(&ctx)?;
+                                if !(s.is_finite() && s > 0.0) {
+                                    return Err(format!("{ctx}: gem sizes must be positive"));
+                                }
+                                sizes.extend(std::iter::repeat_n(s, q));
+                            }
+                            _ => return Err(format!("{ctx}: sizes must be a list of (qty, size) pairs")),
+                        }
+                    }
+                } else {
+                    let n = whole_count(
+                        opt(&["n", "count"])?.ok_or_else(|| format!("{ctx}: give n= (how many gems) or sizes="))?,
+                        &ctx,
+                    )?;
+                    let s = opt(&["size"])?.unwrap_or_else(|| g0.dims()[1]);
+                    if !(s.is_finite() && s > 0.0) {
+                        return Err(format!("{ctx}: size must be positive"));
+                    }
+                    sizes = vec![s; n];
+                }
+                if sizes.is_empty() {
+                    return Err(format!("{ctx}: nothing to distribute (n=0)"));
+                }
+                if sizes.len() > 2000 {
+                    return Err(format!("{ctx}: {} gems is more than the 2000 supported", sizes.len()));
+                }
+                let up = kw.get("up").map(|v| v.as_vec3(&ctx)).transpose()?;
+                if up.is_some_and(|u| u.len_sq() < 1e-24) {
+                    return Err(format!("{ctx}: up must be a non-zero vector"));
+                }
+                let path = jl::Path::new(&pts, up).map_err(|e| format!("{ctx}: {e}"))?;
+                let p = jl::DistributeParams {
+                    sizes,
+                    start: opt(&["start"])?.unwrap_or(0.0),
+                    end: opt(&["end"])?.unwrap_or(100.0),
+                    spacing: opt(&["spacing", "gap"])?,
+                    rot_x: opt(&["tilt", "rot_x"])?.unwrap_or(0.0).to_radians(),
+                    rot_z: opt(&["rotation", "rot_z"])?.unwrap_or(0.0).to_radians(),
+                    loc_z: opt(&["offset", "loc_z"])?.unwrap_or(0.0),
+                };
+                let mut m = jl::distribute(&proto, &path, &p).map_err(|e| format!("{ctx}: {e}"))?;
+                for f in &mut m.faces {
+                    f.op_id = op_id;
+                }
+                m
             }
             "load_scene" | "load_solid" => {
                 let path = kw
@@ -4123,6 +4731,7 @@ pub fn eval_pipe_typed(scene: &mut Scene, src: &str) -> Result<(), crate::LangEr
         consumed_reads: Vec::new(),
         refined_reads: Vec::new(),
         invariant_err: None,
+        gem_unit_warned: false,
     };
     p.run().map_err(|msg| {
         p.invariant_err
