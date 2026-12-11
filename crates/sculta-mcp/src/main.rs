@@ -131,7 +131,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "export",
-            "description": "Export .glb/.step/.3mf/.stl/.obj/.svg/.blend/.png (PNGs return inline).",
+            "description": "Export .glb/.step/.3mf/.stl/.obj/.svg/.blend/.png (PNGs return inline); *.gemmap.svg = jewelry gem map.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -219,6 +219,32 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// JewelCraft-style gem map of the scene's gems (or one part's): `*.gemmap.svg`. The view is
+/// `top|bottom|front|back|right|left`; anything else (`quad`, `iso`) looks down the gems' mean
+/// table direction.
+fn export_gem_map(
+    scene: &mut Scene,
+    p: &str,
+    path: &std::path::Path,
+    part: Option<&str>,
+    view: &str,
+) -> Result<(String, Option<Vec<u8>>), String> {
+    use sculta_core::jewel::report::{scene_gem_map, MapView};
+    let t0 = Instant::now();
+    let (svg, count, map_view) = scene_gem_map(scene, part, view).map_err(|e| format!("ERR: {e}"))?;
+    std::fs::write(path, svg).map_err(|e| format!("ERR: {e}"))?;
+    scene.mark_exported();
+    Ok((
+        format!(
+            "OK drew gem map '{p}' ({} gems, view {}) [{:.2}ms]",
+            count,
+            if map_view == MapView::Auto { "auto" } else { view },
+            t0.elapsed().as_secs_f64() * 1000.0
+        ),
+        None,
+    ))
+}
+
 fn export_single_path(
     scene: &mut Scene,
     p: &str,
@@ -236,6 +262,10 @@ fn export_single_path(
         .and_then(|s| s.to_str())
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
+
+    if p.to_lowercase().ends_with(".gemmap.svg") {
+        return export_gem_map(scene, p, &path, part, view);
+    }
 
     if is_scene {
         if ext == "png" {
@@ -322,8 +352,9 @@ fn export_single_path(
     }
 }
 
-fn multi_part_single_export_note(scene: &Scene, part: Option<&str>, is_scene: bool) -> Option<String> {
-    if is_scene || part.is_some() {
+fn multi_part_single_export_note(scene: &Scene, part: Option<&str>, is_scene: bool, paths: &[String]) -> Option<String> {
+    // Gem maps always cover every gem in the scene unless a part is named.
+    if is_scene || part.is_some() || paths.iter().all(|p| p.to_lowercase().ends_with(".gemmap.svg")) {
         return None;
     }
     let count = scene.part_names().len();
@@ -429,7 +460,7 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
                     }
                 }
             }
-            if let Some(note) = multi_part_single_export_note(scene, part, is_scene) {
+            if let Some(note) = multi_part_single_export_note(scene, part, is_scene, &out_paths) {
                 lines.push(note);
             }
             if let Some(note) = consumed_helper_export_note(scene, is_scene) {
@@ -546,7 +577,7 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
                     pngs.push(bytes);
                 }
             }
-            if let Some(note) = multi_part_single_export_note(scene, part, is_scene) {
+            if let Some(note) = multi_part_single_export_note(scene, part, is_scene, &paths) {
                 messages.push(note);
             }
             if let Some(note) = consumed_helper_export_note(scene, is_scene) {
@@ -1695,5 +1726,32 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
         let mut r = reader(b"0123456789", 4);
         assert!(matches!(read(&mut r, 8), Frame::TooLong));
         assert!(matches!(read(&mut r, 8), Frame::Eof));
+    }
+
+    #[test]
+    fn gem_map_exports_from_eval_and_export() {
+        let tmp_dir = std::env::temp_dir().join(format!("sculta-mcp-gemmap-{}", std::process::id()));
+        let mut scene = Scene::new();
+        let map = tmp_dir.join("ring.gemmap.svg");
+        let r = handle_tool_call(
+            &mut scene,
+            "eval",
+            &json!({
+                "code": "units(\"mm\")\nstones = gem(\"round\", 1.5, at=[(i * 2, 0, 0) for i in range(3)])\nside = gem(\"pear\", stone=\"ruby\", w=2, l=3, at=(0, 4, 0))",
+                "out": [map.to_str().unwrap()]
+            }),
+        );
+        assert!(!r.is_error, "{}", r.text);
+        assert!(r.text.contains("drew gem map") && r.text.contains("4 gems"), "{}", r.text);
+        let svg = std::fs::read_to_string(&map).unwrap();
+        assert_eq!(svg.matches("<polygon").count(), 4);
+        let one = tmp_dir.join("side.gemmap.svg");
+        let e = handle_tool_call(&mut scene, "export", &json!({ "path": one.to_str().unwrap(), "part": "side", "view": "front" }));
+        assert!(!e.is_error, "{}", e.text);
+        assert!(e.text.contains("1 gems, view front"), "{}", e.text);
+        let _ = handle_tool_call(&mut scene, "eval", &json!({ "code": "b = box(1, 1, 1)" }));
+        let bad = handle_tool_call(&mut scene, "export", &json!({ "path": one.to_str().unwrap(), "part": "b" }));
+        assert!(bad.is_error && bad.text.contains("no gems"), "{}", bad.text);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
