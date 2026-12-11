@@ -168,7 +168,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -186,6 +186,10 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "gem" => Some("gem(\"round\", size=1.0, stone=\"diamond\", w=, l=, h=, ct=)"),
         "gems" => Some("gems() or gems(part)"),
         "gem_overlap" => Some("gem_overlap(gap=0.0) or gem_overlap(part, gap=)"),
+        "cutter" | "cutters" => Some("cutter(gems, hole=true, handle=true, seat=0, curve_seat=, detail=)"),
+        "prongs" => Some("prongs(gems, n=, d=, top=, bottom=, position=deg, intersection=%, symmetry=, bump=0.5, taper=0)"),
+        "microprongs" | "microprong" => Some("microprongs(gems, side=true, between=true, closed=false, side_w=, side_h=, wedge=, between_w=, between_h=, tilt=, bevel_bottom=50)"),
+        "auto_prongs" => Some("auto_prongs(gems, size=0.4, height=0.2, gap=0.6, max_gap=0.5, merge=0.3, uniformity=0.5)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load_scene" => Some("load_scene(\"path.glb\", yup=)"),
@@ -246,7 +250,12 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Gems keep their identity through move/rot/scale, `at=[...]` batches and `add()`, so `pave = gem(\"round\", 1.3, at=[...])` is one part holding many stones.\n\
              - `gems()` / `gems(part)` — JewelCraft-style table (stone, cut, size, qty, carats); returns total ct.\n\
              - `gem_overlap(gap=0.1)` / `gem_overlap(part, gap=)` — lists gem pairs closer than `gap` mm at the girdle (negative = overlapping); returns the pair count.\n\
-             - Gems export in glTF node `extras.sculta.gems` (cut, stone, size_mm, ct, origin)."
+             - Gems export in glTF node `extras.sculta.gems` (cut, stone, size_mm, ct, origin).\n\
+             Settings (one per gem in the part, JewelCraft presets per cut and size; lengths in model units):\n\
+             - `cutter(gems, hole=true, handle=true, seat=0, curve_seat=, detail=)` — seat cutter; `band | cut(cutter(stones))`.\n\
+             - `prongs(gems, n=, d=, top=, bottom=, position=deg, intersection=%, alignment=deg, symmetry=, pivot=deg, bump=0.5, taper=0, detail=)` — n= gives n prongs unless symmetry=true mirrors them.\n\
+             - `microprongs(gems, side=true, between=true, closed=false, side_w=, side_l=, side_h=, wedge=, between_w=, between_l=, between_h=, tilt=, rotation=, bevel_top=%, bevel_bottom=%, segs=)` — side cutters per gem and gap cutters between consecutive gems.\n\
+             - `auto_prongs(gems, size=0.4, height=0.2, gap=0.6, max_gap=0.5, merge=0.3, uniformity=0.5, step=0.025)` — shared prongs between neighbouring gems."
         ),
         other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, jewel)")),
     }

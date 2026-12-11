@@ -594,6 +594,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "gem" => 3,
         "gems" => 1,
         "gem_overlap" => 2,
+        "cutter" | "cutters" | "prongs" | "microprongs" | "microprong" | "auto_prongs" => 1,
         "load_scene" | "load_solid" => 2,
         "load" | "import" => 2,
         "pivot" => 2,
@@ -703,6 +704,12 @@ const CALL_NAMES: &[&str] = &[
     "gem",
     "gems",
     "gem_overlap",
+    "cutter",
+    "cutters",
+    "prongs",
+    "microprongs",
+    "microprong",
+    "auto_prongs",
     "load",
     "import",
     "load_scene",
@@ -905,6 +912,21 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "gem" => &["cut", "size", "stone", "w", "width", "l", "length", "h", "depth", "ct", "rot", "rotate", "at", "center", "z0"],
         "gems" => &["part", "p"],
         "gem_overlap" => &["part", "p", "gap"],
+        "cutter" | "cutters" => &["gems", "hole", "handle", "seat", "curve_seat", "detail", "segs"],
+        "prongs" => &[
+            "gems", "n", "count", "d", "diameter", "top", "bottom", "position", "intersection",
+            "alignment", "symmetry", "pivot", "bump", "taper", "detail", "segs",
+        ],
+        "microprongs" | "microprong" => &[
+            "gems", "between", "side", "closed", "side_w", "side_l", "side_h", "wedge",
+            "side_offset", "between_w", "between_l", "between_h", "between_wedge",
+            "between_offset", "tilt", "rotation", "bevel_top", "bevel_bottom", "bevel_wedge",
+            "segs",
+        ],
+        "auto_prongs" => &[
+            "gems", "size", "height", "gap", "max_gap", "merge", "uniformity", "step", "bump",
+            "taper", "detail", "segs",
+        ],
         "load_scene" | "load_solid" => &["path", "yup"],
         "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
         "pivot" => &["mode", "at"],
@@ -2922,6 +2944,156 @@ impl<'a> Parser<'a> {
                 let bore = get_num_any(4, &["bore", "bore_r"], Some(0.0))?;
                 sculta_core::primitives::make_gear(teeth, module, h, pa, bore, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "cutter" | "cutters" | "prongs" | "microprongs" | "microprong" | "auto_prongs" => {
+                use sculta_core::jewel::settings as js;
+                let src = kw
+                    .get("gems")
+                    .or_else(|| pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing the gems part (e.g. {name}(stones))"))?
+                    .as_mesh(&ctx)?;
+                let gems = src.gems().to_vec();
+                if gems.is_empty() {
+                    return Err(format!("{ctx}: the part holds no gems (make them with gem())"));
+                }
+                let mpu = self.scene.unit.meters_per_unit() * 1000.0;
+                let num = |k: &str| -> Result<Option<f64>, String> {
+                    kw.get(k).map(|v| v.as_num(&ctx)).transpose()
+                };
+                let flag = |k: &str| -> Result<Option<bool>, String> {
+                    kw.get(k).map(|v| v.as_bool(&ctx)).transpose()
+                };
+                let count = |k: &str| -> Result<Option<usize>, String> {
+                    num(k)?.map(|x| whole_count(x, &ctx)).transpose()
+                };
+                // Lengths come in model units; JewelCraft works in mm.
+                let mm = |k: &str| -> Result<Option<f64>, String> { Ok(num(k)?.map(|x| x * mpu)) };
+                let detail = match count("detail")? {
+                    Some(d) => Some(d),
+                    None => count("segs")?,
+                };
+                if let Some(d) = detail {
+                    if !(3..=256).contains(&d) {
+                        return Err(format!("{ctx}: detail must be in 3..=256 (got {d})"));
+                    }
+                }
+                match name {
+                    "cutter" | "cutters" => {
+                        let (hole, handle) = (flag("hole")?, flag("handle")?);
+                        let (seat, curve) = (num("seat")?, flag("curve_seat")?);
+                        if let Some(s) = seat {
+                            if !(0.0..=1.0).contains(&s) {
+                                return Err(format!("{ctx}: seat is a depth factor in 0..1 (got {s})"));
+                            }
+                        }
+                        let edit = move |p: &mut js::CutterParams, _d: [f64; 3]| {
+                            if let Some(h) = hole {
+                                p.set_hole(h);
+                            }
+                            if let Some(h) = handle {
+                                p.set_handle(h);
+                            }
+                            if let Some(s) = seat {
+                                p.seat_depth = s;
+                            }
+                            if let Some(c) = curve {
+                                p.use_curve_seat = c;
+                            }
+                            if let Some(d) = detail {
+                                p.detalization = d.max(12);
+                            }
+                        };
+                        js::make_cutters(&gems, mpu, &edit, op_id).map_err(|e| format!("{ctx}: {e}"))?
+                    }
+                    "prongs" => {
+                        let n = match count("n")? {
+                            Some(n) => Some(n),
+                            None => count("count")?,
+                        };
+                        let d = match mm("d")? {
+                            Some(d) => Some(d),
+                            None => mm("diameter")?,
+                        };
+                        let (top, bottom) = (mm("top")?, mm("bottom")?);
+                        let deg = |k: &str| -> Result<Option<f64>, String> { Ok(num(k)?.map(f64::to_radians)) };
+                        let (position, alignment, pivot) = (deg("position")?, deg("alignment")?, deg("pivot")?);
+                        let inter = num("intersection")?;
+                        // An explicit prong count means that many prongs unless symmetry= says otherwise.
+                        let sym = match flag("symmetry")? {
+                            Some(v) => Some(v),
+                            None if n.is_some() => Some(false),
+                            None => None,
+                        };
+                        let (bump, taper) = (num("bump")?, num("taper")?);
+                        if n == Some(0) {
+                            return Err(format!("{ctx}: n must be at least 1"));
+                        }
+                        let edit = move |p: &mut js::ProngParams, _d: [f64; 3]| {
+                            if let Some(v) = n { p.number = v; }
+                            if let Some(v) = d { p.diameter = v; }
+                            if let Some(v) = top { p.z1 = v; }
+                            if let Some(v) = bottom { p.z2 = v; }
+                            if let Some(v) = position { p.position = v; }
+                            if let Some(v) = alignment { p.alignment = v; }
+                            if let Some(v) = pivot { p.symmetry_pivot = v; }
+                            if let Some(v) = inter { p.intersection = v; }
+                            if let Some(v) = sym { p.use_symmetry = v; }
+                            if let Some(v) = bump { p.bump_scale = v; }
+                            if let Some(v) = taper { p.taper = v; }
+                            if let Some(v) = detail { p.detalization = v; }
+                        };
+                        js::make_prongs(&gems, mpu, &edit, op_id).map_err(|e| format!("{ctx}: {e}"))?
+                    }
+                    "microprongs" | "microprong" => {
+                        let vals = [
+                            mm("side_w")?, mm("side_l")?, mm("side_h")?, mm("wedge")?, mm("side_offset")?,
+                            mm("between_w")?, mm("between_l")?, mm("between_h")?, mm("between_wedge")?,
+                            mm("between_offset")?,
+                        ];
+                        let (tilt, rotz) = (num("tilt")?.map(f64::to_radians), num("rotation")?.map(f64::to_radians));
+                        let (bt, bb, bw) = (num("bevel_top")?, num("bevel_bottom")?, num("bevel_wedge")?);
+                        let (between, side, closed) = (flag("between")?, flag("side")?, flag("closed")?);
+                        let segs = count("segs")?;
+                        let edit = move |p: &mut js::MicroprongParams| {
+                            let slots: [&mut f64; 10] = [
+                                &mut p.side_x, &mut p.side_y, &mut p.side_z1, &mut p.side_z2, &mut p.side_loc_z,
+                                &mut p.between_x, &mut p.between_y, &mut p.between_z1, &mut p.between_z2,
+                                &mut p.between_loc_z,
+                            ];
+                            for (slot, v) in slots.into_iter().zip(vals) {
+                                if let Some(v) = v { *slot = v; }
+                            }
+                            if let Some(v) = tilt { p.rot_x = v; }
+                            if let Some(v) = rotz { p.rot_z = v; }
+                            if let Some(v) = bt { p.bevel_top = v.clamp(0.0, 50.0); }
+                            if let Some(v) = bb { p.bevel_btm = v.clamp(0.0, 50.0); }
+                            if let Some(v) = bw { p.bevel_wedge = v.clamp(0.0, 100.0); }
+                            if let Some(v) = between { p.use_between = v; }
+                            if let Some(v) = side { p.use_side = v; }
+                            if let Some(v) = closed { p.closed = v; }
+                            if let Some(v) = segs { p.bevel_segments = v.max(1); }
+                        };
+                        js::make_microprongs(&gems, mpu, &edit, op_id).map_err(|e| format!("{ctx}: {e}"))?
+                    }
+                    _ => {
+                        let mut p = js::AutoProngParams::default();
+                        if let Some(v) = num("size")? { p.size_ratio = v.clamp(0.1, 0.5); }
+                        if let Some(v) = num("height")? { p.height_ratio = v.clamp(0.1, 1.0); }
+                        if let Some(v) = num("gap")? { p.gap = v.clamp(0.1, 1.0); }
+                        if let Some(v) = mm("max_gap")? { p.max_gap = v.max(0.0); }
+                        if let Some(v) = mm("merge")? { p.merge_distance = v.max(0.0); }
+                        if let Some(v) = num("uniformity")? { p.uniformity = v.clamp(0.0, 1.0); }
+                        if let Some(v) = mm("step")? { p.size_step = v.max(0.001); }
+                        if let Some(v) = num("bump")? { p.bump_scale = v; }
+                        if let Some(v) = num("taper")? { p.taper = v.max(0.0); }
+                        if let Some(d) = detail { p.detalization = d; }
+                        let m = js::make_auto_prongs(&gems, mpu, &p, op_id).map_err(|e| format!("{ctx}: {e}"))?;
+                        if m.faces.is_empty() {
+                            return Err(format!("{ctx}: no gem pairs within max_gap; raise max_gap= or move the gems closer"));
+                        }
+                        m
+                    }
+                }
             }
             "gem" => {
                 let cut_name = kw

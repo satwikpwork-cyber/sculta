@@ -94,7 +94,7 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)` |
 | `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
-| `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check; gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
+| `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check, settings `cutter()`, `prongs()`, `microprongs()`, `auto_prongs()`; gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
 
 ## Jewelry gems
 
@@ -118,6 +118,27 @@ gem_overlap(gap=0.1)   # gem pairs closer than 0.1 mm at the girdle; returns the
 Cuts: `round oval cushion pear marquise princess baguette square emerald asscher radiant flanders octagon heart trillion trilliant triangle`. Stones: `diamond alexandrite amethyst aquamarine citrine cubic_zirconia emerald garnet morganite peridot quartz ruby sapphire spinel tanzanite topaz tourmaline zircon`.
 
 Each gem's cut, stone and frame stay attached to the mesh through `move`, `rot`, `scale`, batch `at=[...]`, `mirror` and `add()`, so a pavé strip built as one part still counts every stone.
+
+### Settings: cutters and prongs
+
+Each setting call takes a part holding gems and builds one piece per gem, sized by JewelCraft's presets for that cut and size, then placed in the gem's frame (so it follows gems you rotated or mirrored). Geometry matches JewelCraft's own output; `crates/sculta-core/tests/jewel_settings_ref.rs` checks it against meshes dumped from JewelCraft running in Blender. Lengths are in model units, angles in degrees.
+
+```sculta
+units("mm")
+_center = gem("round", ct=0.5, z0=10.9)
+band = torus(9.4, 1.0, segs=96) | rot(90, 0, 0) | add(cyl(1.7, 2.6, z0=8.9))
+  | cut(cutter(_center))                       # seat + table handle + hole under the culet
+head = prongs(_center, n=4, position=45, bottom=1.2)
+```
+
+| Call | Meaning |
+| --- | --- |
+| `cutter(gems, hole=true, handle=true, seat=0, curve_seat=, detail=)` | Seat cutter per gem: handle above the table, girdle seat, and a hole (or a closed seat at the culet with `hole=false`). `seat` deepens the seat by a fraction of the gem depth; `curve_seat` rounds it (on by default for cushions). |
+| `prongs(gems, n=, d=, top=, bottom=, position=, intersection=, alignment=, symmetry=, pivot=, bump=0.5, taper=0, detail=)` | Prongs around each gem. `n=` gives that many prongs; without it JewelCraft's preset applies (for example one mirrored pair on round gems). `position` rotates the first prong, `intersection` (percent of `d`) sinks prongs into the girdle, `top`/`bottom` set heights above and below the girdle. |
+| `microprongs(gems, side=true, between=true, closed=false, ...)` | Microprong cutters: a side cutter on every gem and a wedge between consecutive gems in the part's order, plus end caps (or a closing cutter with `closed=true`). Sizes: `side_w`, `side_l`, `side_h`, `wedge`, `between_w`, `between_l`, `between_h`, `between_wedge`; placement: `side_offset`, `between_offset`, `tilt`, `rotation`; rounding: `bevel_top`, `bevel_bottom`, `bevel_wedge` (percent), `segs`. |
+| `auto_prongs(gems, size=0.4, height=0.2, gap=0.6, max_gap=0.5, merge=0.3, uniformity=0.5, step=0.025)` | Prongs shared between neighbouring gems whose girdles are within `max_gap`: a pair across each gap, merged when closer than `merge`, sizes evened toward the median by `uniformity` and rounded to `step`. |
+
+The microprong channel and anything that needs a curve (distributing gems along a path) come with the curve tools.
 
 ## Invariant metrics (`MeshInvariants`)
 

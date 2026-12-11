@@ -123,3 +123,85 @@ g = gem("pear", 6, stone="sapphire")
         "no gem extras"
     );
 }
+
+// ----- Phase 2: settings -----
+
+fn part_count(s: &Scene, name: &str) -> usize {
+    s.get_invariants(name).unwrap().components
+}
+
+#[test]
+fn cutter_seats_every_gem_and_cuts_watertight() {
+    let s = run(r#"units("mm")
+_g = gem("round", 1.5, at=[(i * 1.8, 0, 0) for i in range(4)])
+c = cutter(_g)
+plate = box(9, 3, 1.5, at=(2.7, 0, -0.2)) | cut(cutter(_g))
+"#)
+    .unwrap();
+    assert_eq!(part_count(&s, "c"), 4);
+    let inv = s.get_invariants("plate").unwrap();
+    assert!(inv.watertight && inv.non_manifold_edges == 0);
+}
+
+#[test]
+fn cutter_follows_a_rotated_gem() {
+    let s = run(r#"units("mm")
+_g = gem("oval", w=4, l=6, rot=(90, 0, 0))
+c = cutter(_g, handle=false, hole=false)
+"#)
+    .unwrap();
+    // Table now faces -Y: the cutter's long axis stays X/Z, its depth runs along Y.
+    let bb = s.get_part("c").unwrap().aabb();
+    let size = bb.max - bb.min;
+    assert!(size.z > 5.9 && size.x > 3.9 && size.y < 3.0, "{size:?}");
+}
+
+#[test]
+fn prong_counts_follow_presets_and_arguments() {
+    let s = run(r#"units("mm")
+_g = gem("round", 3)
+a = prongs(_g)
+b = prongs(_g, n=6)
+c = prongs(_g, n=2, symmetry=true, position=30)
+"#)
+    .unwrap();
+    assert_eq!(part_count(&s, "a"), 2); // JewelCraft's round preset: one prong, mirrored
+    assert_eq!(part_count(&s, "b"), 6);
+    assert_eq!(part_count(&s, "c"), 4);
+}
+
+#[test]
+fn microprongs_side_and_between() {
+    let s = run(r#"units("mm")
+_g = gem("round", 1.5, at=[(i * 1.7, 0, 0) for i in range(3)])
+side = microprongs(_g, between=false)
+gaps = microprongs(_g, side=false)
+ring = microprongs(_g, side=false, closed=true)
+"#)
+    .unwrap();
+    assert_eq!(part_count(&s, "side"), 3);
+    assert_eq!(part_count(&s, "gaps"), 4); // 2 gaps + 2 end caps
+    assert_eq!(part_count(&s, "ring"), 3); // 2 gaps + closing cutter
+}
+
+#[test]
+fn auto_prongs_between_neighbours() {
+    let s = run(r#"units("mm")
+_g = gem("round", 1.5, at=[(i * 1.7, 0, 0) for i in range(4)])
+p = auto_prongs(_g)
+"#)
+    .unwrap();
+    // 3 gaps x 2 prongs, none close enough to merge
+    assert_eq!(part_count(&s, "p"), 6);
+    let e = run(r#"units("mm")
+_g = gem("round", 1.5, at=[(0, 0, 0), (9, 0, 0)])
+p = auto_prongs(_g)"#)
+    .unwrap_err();
+    assert!(e.contains("no gem pairs within max_gap"), "{e}");
+}
+
+#[test]
+fn settings_need_gems() {
+    let e = run(r#"p = prongs(box(1, 1, 1))"#).unwrap_err();
+    assert!(e.contains("holds no gems"), "{e}");
+}

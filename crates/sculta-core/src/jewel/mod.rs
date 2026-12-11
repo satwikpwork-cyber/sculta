@@ -18,6 +18,8 @@ use smallvec::SmallVec;
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 
+pub mod settings;
+
 /// Gem volume model used by the carat estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VolShape {
@@ -328,13 +330,10 @@ impl GemInstance {
     }
 }
 
-/// Signed girdle-to-girdle gap between two gems in model units (negative when they overlap).
-/// Port of JewelCraft's `nearest_coords` + `calc_gap`: each girdle is a circle of the gem's
-/// [`GemInstance::radius`] in its own table plane.
+/// The facing points of two gems' girdle circles (JewelCraft's `nearest_coords`).
 #[must_use]
-pub fn gem_gap(a: &GemInstance, b: &GemInstance) -> f64 {
+pub fn nearest_coords(a: &GemInstance, b: &GemInstance) -> (Vec3, Vec3) {
     let (r1, r2) = (a.radius(), b.radius());
-    let dist_locs = (a.origin - b.origin).len();
     let toward = |g: &GemInstance, r: f64, other: Vec3| {
         let mut v = g.to_local(other);
         v.z = 0.0;
@@ -344,17 +343,34 @@ pub fn gem_gap(a: &GemInstance, b: &GemInstance) -> f64 {
         g.to_world(v * (r / v.len()))
     };
     let co1 = toward(a, r1, b.origin);
-    let co2 = if dist_locs < 1e-12 {
+    let co2 = if (a.origin - b.origin).len() < 1e-12 {
         b.to_world(Vec3::new(r2, 0.0, 0.0))
     } else {
         toward(b, r2, a.origin)
     };
+    (co1, co2)
+}
+
+/// Signed gap between facing girdle points `co1` (on `a`) and `co2` (on `b`): negative when the
+/// gems overlap (JewelCraft's `calc_gap`).
+#[must_use]
+pub fn calc_gap(a: &GemInstance, b: &GemInstance, co1: Vec3, co2: Vec3) -> f64 {
+    let r1 = a.radius();
+    let dist_locs = (a.origin - b.origin).len();
     let d = (co1 - co2).len();
     if (a.origin - co2).len() < r1 || dist_locs < r1 {
         -d
     } else {
         d
     }
+}
+
+/// Signed girdle-to-girdle gap between two gems in model units (negative when they overlap).
+/// Each girdle is a circle of the gem's [`GemInstance::radius`] in its own table plane.
+#[must_use]
+pub fn gem_gap(a: &GemInstance, b: &GemInstance) -> f64 {
+    let (co1, co2) = nearest_coords(a, b);
+    calc_gap(a, b, co1, co2)
 }
 
 /// Pairs of gems whose girdle gap is below `threshold` (model units), as `(i, j, gap)` with `i < j`.
