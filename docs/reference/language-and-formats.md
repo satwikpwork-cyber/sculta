@@ -94,7 +94,7 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)` |
 | `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
-| `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check, settings `cutter()`, `prongs()`, `microprongs()`, `auto_prongs()`; gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
+| `jewel` | `jewel`, `jewelry`, `gems` | Jewelry toolkit ported from JewelCraft: `gem("round", size=1.0, stone="diamond", w=, l=, h=, ct=)` (17 cuts, 18 stones), `gems()` / `gems(part)` carat table, `gem_overlap(gap=0.0)` girdle spacing check, settings `cutter()`, `prongs()`, `microprongs()`, `auto_prongs()`; layout `distribute()` along a path, `size_curve()`, `ring_size()`, `curve_length()`; gems export as glTF node `extras.sculta.gems`. See [Jewelry](#jewelry-gems). |
 
 ## Jewelry gems
 
@@ -138,7 +138,30 @@ head = prongs(_center, n=4, position=45, bottom=1.2)
 | `microprongs(gems, side=true, between=true, closed=false, ...)` | Microprong cutters: a side cutter on every gem and a wedge between consecutive gems in the part's order, plus end caps (or a closing cutter with `closed=true`). Sizes: `side_w`, `side_l`, `side_h`, `wedge`, `between_w`, `between_l`, `between_h`, `between_wedge`; placement: `side_offset`, `between_offset`, `tilt`, `rotation`; rounding: `bevel_top`, `bevel_bottom`, `bevel_wedge` (percent), `segs`. |
 | `auto_prongs(gems, size=0.4, height=0.2, gap=0.6, max_gap=0.5, merge=0.3, uniformity=0.5, step=0.025)` | Prongs shared between neighbouring gems whose girdles are within `max_gap`: a pair across each gap, merged when closer than `merge`, sizes evened toward the median by `uniformity` and rounded to `step`. |
 
-The microprong channel and anything that needs a curve (distributing gems along a path) come with the curve tools.
+### Layout: ring sizes and gems along a path
+
+`distribute()` is JewelCraft's Distribute on Curve: it copies one gem along any point list (`size_curve()`, `bezier()`, `nurbs()` or your own), with gems facing the way Blender's Follow Path would turn them. `crates/sculta-core/tests/jewel_distribute_ref.rs` checks positions and orientations, and microprong cutters on a path, against JewelCraft in Blender.
+
+```sculta
+units("mm")
+ring_size(size=7)                                   # US 7 = 17.32 mm; also prints UK, CH, JP, HK
+_band = torus(9.55, 1.15, segs=96) | rot(90, 0, 0)
+_rail = size_curve(diameter=21.1)                   # circle in the XZ plane, starting at the top
+_span = (4 * 1.2 + 2 * 1.5 + 2 * 1.75 + 2.0) - 1.2 + 8 * 0.15   # first to last gem centre
+stones = distribute(gem("round", 1.0), _rail,
+  sizes=[(2, 1.2), (1, 1.5), (1, 1.75), (1, 2.0), (1, 1.75), (1, 1.5), (2, 1.2)],
+  spacing=0.15, start=-50 * _span / curve_length(_rail), tilt=-90)
+band = _band | cut(cutter(stones))
+beads = auto_prongs(stones, max_gap=0.6)
+```
+
+| Call | Meaning |
+| --- | --- |
+| `ring_size(size=, fmt="us")` / `ring_size(diameter=)` / `ring_size(circumference=)` | Converts between ring size systems (`us uk ch jp hk`; UK sizes are letters such as `"N 1/2"`) and prints them all. Returns the inner diameter in model units. |
+| `size_curve(size=, fmt="us", diameter=, circumference=, start="top", segs=128)` | A closed circle of that inner size in the XZ plane, as a point list. `start="bottom"` begins it at the bottom. |
+| `distribute(gem, path, n=, size=, sizes=[(qty, size), ...], start=0, end=100, spacing=, tilt=0, rotation=0, offset=0, up=)` | Copies a one-gem part along `path`, rescaled to each size (defaults to the gem's own size). Without `spacing`, gems spread evenly from `start` to `end` (percent of the path length; a full closed loop leaves an even gap at the seam). With `spacing`, gems sit that far apart at the girdle starting at `start`. `tilt` turns gems about the path (`-90` faces them outward on a size curve, `90` inward), `rotation` about their own axis, `offset` lifts them along their table normal. `up` sets the path's up direction (default: the normal of a flat path). |
+| `curve_length(path)` | Length of a point list. |
+| `microprongs(row, path=curve, channel=true, channel_d=, channel_offset=, ...)` | With `path=`, side cutters sit in the curve's frame, between cutters sit midway between girdles along the curve, and a round channel (default diameter half the first gem's size) runs from the first to the last between cutter, or round the whole loop. Pass the same `tilt` you gave `distribute`. |
 
 ## Invariant metrics (`MeshInvariants`)
 

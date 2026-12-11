@@ -19,6 +19,7 @@ use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 
 pub mod settings;
+pub mod layout;
 
 /// Gem volume model used by the carat estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

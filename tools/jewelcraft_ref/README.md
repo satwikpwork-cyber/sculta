@@ -15,3 +15,16 @@ python3 tools/jewelcraft_ref/summarize.py /tmp/jcref/out   # writes the test fix
 ```
 
 `gen_ref2.py` sets the scene to millimetres (`scale_length = 0.001`), as JewelCraft expects.
+
+Layout (Phase 3) references, checked by `crates/sculta-core/tests/jewel_distribute_ref.rs`:
+
+```bash
+/tmp/bpyenv/bin/python tools/jewelcraft_ref/gen_ref3.py   # Distribute on Curve -> /tmp/jcref/out/ref3.json
+/tmp/bpyenv/bin/python tools/jewelcraft_ref/gen_ref4.py   # microprongs on a path + channel -> ref4.json
+```
+
+The fixtures in `tests/data/jewelcraft_distribute_ref.json` and
+`jewelcraft_microprong_path_ref.json` keep each gem's origin and axes, and each cutter's centroid,
+volume and (for the channel) bounding box. JewelCraft trims its channel from the curve spline's
+first point, which on its size curve is a quarter turn from where Follow Path starts; the open
+ring case therefore skips the channel check (Sculta runs the channel under the gems).

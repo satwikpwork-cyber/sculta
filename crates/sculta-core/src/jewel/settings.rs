@@ -9,6 +9,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use smallvec::SmallVec;
 
+use super::layout::Path;
 use super::{cut as find_cut, GemInstance};
 use crate::boolean::{boolean_op, BoolOp};
 use crate::math::Vec3;
@@ -1251,6 +1252,10 @@ pub struct MicroprongParams {
     pub bevel_segments: usize,
     /// Gems form a closed loop: add a cutter between the last and first gem instead of end caps.
     pub closed: bool,
+    /// Channel cutter (a round tube along the path under the gems); only with a path.
+    pub use_channel: bool,
+    pub channel_diameter: f64,
+    pub channel_loc_z: f64,
 }
 
 impl MicroprongParams {
@@ -1277,6 +1282,9 @@ impl MicroprongParams {
             bevel_wedge: 0.0,
             bevel_segments: 10,
             closed: false,
+            use_channel: true,
+            channel_diameter: active_y * 0.5,
+            channel_loc_z: 0.0,
         }
     }
 }
@@ -1357,7 +1365,7 @@ fn weld_cycle(pts: Vec<Vec3>, eps: f64) -> Vec<Vec3> {
             out.push(q);
         }
     }
-    while out.len() > 1 && (out[0] - *out.last().unwrap()).len() <= eps {
+    while out.len() > 1 && (out[0] - out[out.len() - 1]).len() <= eps {
         out.pop();
     }
     out
@@ -1385,6 +1393,199 @@ fn microprong_local(raw: &mut Raw, p: &MicroprongParams, loc_z: f64, scale: f64)
     );
 }
 
+/// Side cutters, one per gem, scaled by gem length relative to the active (first) gem.
+fn side_parts(gems: &[GemInstance], p: &MicroprongParams, mm_per_unit: f64, active_y: f64, op_id: u32) -> Vec<PolyMesh> {
+    let to_unit = 1.0 / mm_per_unit;
+    let mut parts = Vec::new();
+    if p.use_side {
+        let side = side_cutter_raw(p);
+        for g in gems {
+            let k = g.size_mm(mm_per_unit)[1] / active_y.max(1e-12);
+            let mut raw = side.clone();
+            microprong_local(&mut raw, p, p.side_loc_z, k);
+            place(&mut raw, g, to_unit);
+            parts.push(raw.into_mesh(1e-5 * to_unit, op_id));
+        }
+    }
+    parts
+}
+
+/// Arc-length fractions and lengths of gems along `path`, in path order. On a closed path the
+/// sequence starts after the widest gap, so a row across the seam stays in order.
+fn gems_on_path(gems: &[GemInstance], path: &Path) -> Vec<(f64, f64)> {
+    let mut row: Vec<(f64, f64)> = gems
+        .iter()
+        .map(|g| {
+            let mut f = path.project(g.origin);
+            if path.closed && f > 1.0 - 1e-9 {
+                f = 0.0;
+            }
+            (f, g.dims()[1])
+        })
+        .collect();
+    row.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if path.closed && row.len() > 1 {
+        let n = row.len();
+        let (mut widest, mut at) = (1.0 + row[0].0 - row[n - 1].0, 0);
+        for i in 1..n {
+            let gap = row[i].0 - row[i - 1].0;
+            if gap > widest + 1e-9 {
+                widest = gap;
+                at = i;
+            }
+        }
+        row.rotate_left(at);
+        for r in &mut row[n - at..] {
+            r.0 += 1.0;
+        }
+        if at > 0 {
+            for r in &mut row {
+                r.0 -= 1.0;
+            }
+        }
+    }
+    row
+}
+
+/// Microprong cutters for gems laid along `path` (port of JewelCraft's Microprong Cutter on a
+/// Follow Path row): side cutters on every gem, between cutters at the middle of each gap along
+/// the path (with end caps, or a closing cutter when the row closes the loop), and a channel: a
+/// round tube along the path from the first to the last between cutter.
+///
+/// # Errors
+/// Boolean failures while merging touching cutters.
+pub fn make_microprongs_on_path(
+    gems: &[GemInstance],
+    path: &Path,
+    mm_per_unit: f64,
+    edit: &dyn Fn(&mut MicroprongParams),
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let (mut parts, between, channel) = microprongs_on_path_parts(gems, path, mm_per_unit, edit, op_id);
+    parts.extend(between);
+    parts.extend(channel);
+    combine(parts, op_id)
+}
+
+/// Side, between and channel cutters of [`make_microprongs_on_path`], before merging.
+#[doc(hidden)]
+#[must_use]
+pub fn microprongs_on_path_parts(
+    gems: &[GemInstance],
+    path: &Path,
+    mm_per_unit: f64,
+    edit: &dyn Fn(&mut MicroprongParams),
+    op_id: u32,
+) -> (Vec<PolyMesh>, Vec<PolyMesh>, Option<PolyMesh>) {
+    let Some(first) = gems.first() else {
+        return (Vec::new(), Vec::new(), None);
+    };
+    let active_y = first.size_mm(mm_per_unit)[1];
+    let mut p = MicroprongParams::preset(active_y);
+    edit(&mut p);
+    let to_unit = 1.0 / mm_per_unit;
+    let row = gems_on_path(gems, path);
+    // Side cutters ride the path frame at each gem (JewelCraft parents them to the gem but
+    // cancels the gem's own tilt), with the microprong's tilt, rotation and offset on top.
+    let mut sides = Vec::new();
+    if p.use_side {
+        let side = side_cutter_raw(&p);
+        for &(f, size) in &row {
+            let k = size * mm_per_unit / active_y.max(1e-12);
+            let fr = path.frame(f);
+            let (x, y, z) = (fr.x, fr.y(), fr.z);
+            let mut raw = side.clone();
+            microprong_local(&mut raw, &p, p.side_loc_z, k);
+            raw.transform(|q| fr.pos + (x * q.x + y * q.y + z * q.z) * to_unit, false);
+            sides.push(raw.into_mesh(1e-5 * to_unit, op_id));
+        }
+    }
+    let mut betweens = Vec::new();
+    let mut channel = None;
+    let n = row.len();
+    if n > 1 {
+        let len = path.length();
+        let closed_distribution = (row[1].0 - row[0].0 + row[n - 1].0 - 1.0 - row[0].0).abs() < 1e-3;
+        let cyclic = path.closed && (p.closed || closed_distribution);
+        let (mut start, mut end) = (row[0].0, row[n - 1].0);
+        if p.use_between {
+            let mut obs = row.clone();
+            if cyclic {
+                obs.push((row[0].0 + 1.0, row[0].1));
+            } else {
+                obs.insert(0, (2.0 * row[0].0 - row[1].0, row[0].1));
+                obs.push((2.0 * row[n - 1].0 - row[n - 2].0, row[n - 1].1));
+            }
+            let between = between_cutter_raw(&p);
+            for (k, w) in obs.windows(2).enumerate() {
+                let ((f1, s1), (f2, s2)) = (w[0], w[1]);
+                let mid = (f1 + f2) / 2.0 + (s1 - s2) / (4.0 * len);
+                if k == 0 {
+                    start = mid;
+                }
+                end = mid;
+                let fr = path.frame(mid);
+                let (x, y, z) = (fr.x, fr.y(), fr.z);
+                let mut raw = between.clone();
+                microprong_local(&mut raw, &p, p.between_loc_z, 1.0);
+                raw.transform(|q| fr.pos + (x * q.x + y * q.y + z * q.z) * to_unit, false);
+                betweens.push(raw.into_mesh(1e-5 * to_unit, op_id));
+            }
+        }
+        if p.use_channel && p.channel_diameter > 0.0 {
+            channel = Some(channel_mesh(path, start, end, cyclic, &p, to_unit, op_id));
+        }
+    }
+    (sides, betweens, channel)
+}
+
+/// Round tube along the path between fractions `t0` and `t1` (the whole loop when `cyclic`),
+/// lifted by the channel offset along the path's up direction.
+fn channel_mesh(path: &Path, t0: f64, t1: f64, cyclic: bool, p: &MicroprongParams, to_unit: f64, op_id: u32) -> PolyMesh {
+    let r = p.channel_diameter / 2.0 * to_unit;
+    let lift = (p.channel_loc_z - 0.01) * to_unit;
+    let segs = 32;
+    let (t0, t1) = if cyclic { (0.0, 1.0) } else { (t0, t1) };
+    let step = (path.length() / 256.0).min(r.max(1e-9));
+    let mut frames = path.points_between(t0, t1, step);
+    if cyclic {
+        frames.pop();
+    }
+    let rings: Vec<Vec<Vec3>> = frames
+        .iter()
+        .map(|f| {
+            let (y, z) = (f.y(), f.z);
+            let c = f.pos + z * lift;
+            (0..segs)
+                .map(|i| {
+                    let a = TAU * i as f64 / segs as f64;
+                    c + (y * a.cos() + z * a.sin()) * r
+                })
+                .collect()
+        })
+        .collect();
+    let raw = if cyclic {
+        let mut raw = Raw::default();
+        let ids: Vec<Vec<usize>> = rings.iter().map(|l| l.iter().map(|&q| raw.vert(q)).collect()).collect();
+        let m = ids.len();
+        for k in 0..m {
+            let (a, b) = (&ids[k], &ids[(k + 1) % m]);
+            for i in 0..segs {
+                let j = (i + 1) % segs;
+                raw.faces.push(vec![a[i], b[i], b[j], a[j]]);
+            }
+        }
+        raw
+    } else {
+        let mut st = Stack { loops: Vec::new() };
+        for l in rings {
+            st.push(l);
+        }
+        st.build()
+    };
+    raw.into_mesh(1e-6 * to_unit, op_id)
+}
+
 /// Microprong cutters for a row of gems, in model units: a side cutter on every gem and a cutter
 /// in each gap between consecutive gems (plus end caps, or a closing cutter when `closed`).
 ///
@@ -1403,17 +1604,7 @@ pub fn make_microprongs(
     let mut p = MicroprongParams::preset(active_y);
     edit(&mut p);
     let to_unit = 1.0 / mm_per_unit;
-    let mut parts = Vec::new();
-    if p.use_side {
-        let side = side_cutter_raw(&p);
-        for g in gems {
-            let k = g.size_mm(mm_per_unit)[1] / active_y.max(1e-12);
-            let mut raw = side.clone();
-            microprong_local(&mut raw, &p, p.side_loc_z, k);
-            place(&mut raw, g, to_unit);
-            parts.push(raw.into_mesh(1e-5 * to_unit, op_id));
-        }
-    }
+    let mut parts = side_parts(gems, &p, mm_per_unit, active_y, op_id);
     if p.use_between && gems.len() > 1 {
         // Virtual end gems continue the row's spacing, like JewelCraft's end caps.
         let mut row: Vec<GemInstance> = gems.to_vec();

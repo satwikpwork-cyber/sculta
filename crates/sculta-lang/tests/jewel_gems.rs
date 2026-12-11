@@ -205,3 +205,75 @@ fn settings_need_gems() {
     let e = run(r#"p = prongs(box(1, 1, 1))"#).unwrap_err();
     assert!(e.contains("holds no gems"), "{e}");
 }
+
+#[test]
+fn ring_sizes_and_size_curve() {
+    let s = run(r#"units("mm")
+d = ring_size(size=7)
+d_uk = ring_size(size="N 1/2", fmt="uk")
+d_ch = ring_size(14, fmt="ch")
+c = size_curve(size=7)
+len = curve_length(c)
+c2 = size_curve(diameter=20, start="bottom", segs=64)
+len2 = curve_length(c2)
+"#)
+    .unwrap();
+    assert!((num(&s, "d") - 17.3192).abs() < 1e-3);
+    assert!((num(&s, "d_uk") - 17.3080).abs() < 1e-3);
+    assert!((num(&s, "d_ch") - 54.0 / std::f64::consts::PI).abs() < 1e-3);
+    assert!((num(&s, "len") - 54.41).abs() < 0.01, "{}", num(&s, "len"));
+    assert!((num(&s, "len2") - 20.0 * std::f64::consts::PI).abs() < 0.1);
+    let note = s.query_notes.join("\n");
+    assert!(note.contains("US 7") && note.contains("UK N 1/2"), "{note}");
+    let e = run(r#"c = size_curve(size=7, diameter=17)"#).unwrap_err();
+    assert!(e.contains("give one of"), "{e}");
+    let e = run(r#"c = size_curve(size="Q", fmt="jp")"#).unwrap_err();
+    assert!(e.contains("not a number"), "{e}");
+}
+
+#[test]
+fn distribute_on_a_ring() {
+    let s = run(r#"units("mm")
+_g = gem("round", 1.0)
+_path = size_curve(diameter=18)
+full = distribute(_g, _path, n=20, size=1.5, tilt=-90)
+grad = distribute(_g, _path, sizes=[(2, 1.2), (1, 2.0), (2, 1.2)], spacing=0.2, start=-5)
+ct = gems(grad)
+over = gem_overlap(full)
+"#)
+    .unwrap();
+    let full = s.get_part("full").unwrap();
+    assert_eq!(full.gems().len(), 20);
+    // tilt=-90 faces every table away from the ring's centre.
+    for g in full.gems() {
+        assert!(g.up().dot(g.origin.normalized()) > 0.999);
+        assert!((g.origin.len() - 9.0).abs() < 5e-3); // chords of the 128-segment circle
+    }
+    assert_eq!(s.get_part("grad").unwrap().gems().len(), 5);
+    assert!((num(&s, "ct") - (4.0 * 0.006 + 0.029)).abs() < 0.002, "{}", num(&s, "ct"));
+    assert_eq!(num(&s, "over"), 0.0);
+    let e = run(r#"units("mm")
+p = distribute(gem("round", 1), size_curve(size=7))"#)
+    .unwrap_err();
+    assert!(e.contains("give n="), "{e}");
+    let e = run(r#"p = distribute(box(1, 1, 1), [(0, 0, 0), (1, 0, 0)], n=2)"#).unwrap_err();
+    assert!(e.contains("holds no gem"), "{e}");
+}
+
+#[test]
+fn microprongs_follow_the_path_with_a_channel() {
+    let s = run(r#"units("mm")
+_path = size_curve(diameter=18)
+_row = distribute(gem("round", 1.0), _path, n=6, size=1.3, start=0, end=25, tilt=90)
+mp = microprongs(_row, path=_path, tilt=90, side=false, channel=false)
+ch = microprongs(_row, path=_path, tilt=90, side=false, between=false, channel_d=0.5)
+"#)
+    .unwrap();
+    assert_eq!(part_count(&s, "mp"), 7); // 5 gaps + 2 end caps
+    assert_eq!(part_count(&s, "ch"), 1);
+    let e = run(r#"units("mm")
+_g = gem("round", 1.0, at=[(0, 0, 0), (1.2, 0, 0)])
+m = microprongs(_g, channel=true)"#)
+    .unwrap_err();
+    assert!(e.contains("pass path="), "{e}");
+}
