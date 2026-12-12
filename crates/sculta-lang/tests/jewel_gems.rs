@@ -43,6 +43,20 @@ n_ct = gems(both)
 }
 
 #[test]
+fn gems_survive_a_union_that_touches_none_of_a() {
+    // The fifth stone's box overlaps the part's box, so this is a real (localized) union, but
+    // its patch selects no face of the part: the result used to keep only the added stone's gem.
+    let s = run(r#"units("mm")
+def sg(i) = gem("round", 1.3) | move(0, 0, 10.5) | rot(0, (110 + 14 * (i % 3)) * (1 - 2 * floor(i / 3)), 0)
+row = sg(0) | add(sg(1)) | add(sg(2)) | add(sg(3)) | add(sg(4)) | add(sg(5))
+n = gem_overlap(row, gap=50)
+"#)
+    .unwrap();
+    assert_eq!(s.get_part("row").unwrap().gems().len(), 6);
+    assert_eq!(num(&s, "n"), 15.0);
+}
+
+#[test]
 fn overlap_counts_close_pairs() {
     let s = run(r#"units("mm")
 g = gem("round", 1.0, at=[(0, 0, 0), (0.9, 0, 0), (2.1, 0, 0)])

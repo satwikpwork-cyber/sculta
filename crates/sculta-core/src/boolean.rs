@@ -1610,9 +1610,39 @@ impl<'a> PreparedCsgA<'a> {
         if self.tris_a.is_empty() {
             let m = match op {
                 BoolOp::Union => {
+                    // Nothing of A is in play (a localized patch that selected no faces of A, or
+                    // an empty A): the result is B, but in A's frame of reference, exactly as
+                    // the full build below would give it. Its faces use the merged material
+                    // palette and surface table, and it carries A's render metadata (gems,
+                    // decal anchors) plus B's, because a localized result is spliced onto A's
+                    // kept faces and replaces A's metadata with this mesh's.
                     let mut out = b.clone();
+                    let b_surf_offset = self.a.surfaces.len() as u32;
                     for f in &mut out.faces {
                         f.op_id = op_id;
+                        if !self.b_mat_remap.is_empty() {
+                            f.mat_id = self.b_mat_remap.get(f.mat_id as usize).copied().unwrap_or(0);
+                        }
+                        f.surface = f.surface.map(|sr| SurfaceRef::new(sr.id + b_surf_offset, sr.same_sense));
+                    }
+                    out.materials = self.merged_mats.clone();
+                    let mut surfaces = self.a.surfaces.clone();
+                    surfaces.extend_from_slice(&b.surfaces);
+                    out.surfaces = surfaces;
+                    out.smooth_angle_deg = self.a.smooth_angle_deg;
+                    out.weighted_normals = self.a.weighted_normals;
+                    out.pivot = self.a.pivot;
+                    out.render_meta = self.a.render_meta.clone();
+                    if out.tangent_mode().is_none() {
+                        if let Some(tm) = b.tangent_mode() {
+                            out.set_tangent_mode(Some(tm));
+                        }
+                    }
+                    for anchor in b.decal_anchors() {
+                        out.add_decal_anchor(anchor.clone());
+                    }
+                    for gem in b.gems() {
+                        out.add_gem(gem.clone());
                     }
                     out
                 }
