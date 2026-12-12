@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "sculta": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["bin/sculta-mcp.mjs"]
+    }
+  }
+}
