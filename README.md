@@ -101,6 +101,8 @@ Add Sculta's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **900 `o
 }
 ```
 
+**Claude Code on the web:** this repo ships a `.mcp.json` that starts the bundled server (`node bin/sculta-mcp.mjs`, no install or build needed), so any Claude Code web session opened on this repo has the Sculta tools connected automatically. Start a session on this repo, drop in a reference image, give one real measurement (for example "the ring is 18 mm across inside"), and ask for the piece. If the tools don't show up, run `/mcp` in the session to check that the `sculta` server is enabled.
+
 Or invoke directly from any shell-capable agent:
 ```bash
 sculta spec                                                # ~485-token language reference
