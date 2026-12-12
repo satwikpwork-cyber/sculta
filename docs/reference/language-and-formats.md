@@ -123,12 +123,14 @@ This is `tools/render/example_vine_ring.sc`. It builds in about 1.3 s natively, 
 
 ## Engraving and relief
 
-Three tools put artwork on a piece: `svg()` and `heightmap()` make flat art solids in the XY plane (z from 0 up, +Z facing the viewer), and `| wrap()` bends them around a ring band so they can be cut in (engraved) or added (embossed).
+These tools put artwork on a piece: `svg()`, `heightmap()` and `silhouette()` make flat art solids in the XY plane (z from 0 up, +Z facing the viewer), and `| wrap()` bends them around a ring band so they can be cut in (engraved) or added (embossed). `trace()` turns a drawing or photo into paths for `wire()`.
 
 | Call | Result |
 | --- | --- |
 | `svg("logo.svg", size=10, depth=0.5, segs=12)` | Extrudes every filled shape: `path` (all commands, arcs included), `polygon`, `polyline`, `rect` (rounded too), `circle`, `ellipse`, with `transform`s on them and their groups. `defs`, masks and `fill="none"` shapes are skipped. The longer side becomes `size`, centred on the origin. Nested outlines alternate filled and hole (even-odd), so letters keep their counters. The first argument can also be inline markup (`"<svg ...>"`) or bare path data (`"M0 0 H10 V10 Z"`). Convert text and strokes to paths first (Inkscape: Object to Path, Stroke to Path). |
-| `heightmap("photo.png", size=10, depth=0.5, base=, invert=false, res=)` | A relief solid from a PNG (any color type, 1-16 bit, non-interlaced) or PGM. Bright pixels are high; `invert=true` flips that. `size=10` keeps the picture's aspect ratio, `size=(w, l)` sets both. The relief rises `depth` above a `base` slab (default 30% of `depth`) with a flat back at z = 0. `res=` sets the sample spacing (default 256 samples on the long side). |
+| `heightmap("photo.png", size=10, depth=0.5, base=, invert=false, res=)` | A relief solid from a PNG (any color type, 1-16 bit, non-interlaced), JPEG or PGM. Bright pixels are high; `invert=true` flips that. `size=10` keeps the picture's aspect ratio, `size=(w, l)` sets both. The relief rises `depth` above a `base` slab (default 30% of `depth`) with a flat back at z = 0. `res=` sets the sample spacing (default 256 samples on the long side). |
+| `trace("sketch.jpg", size=10, mode="center", ink="auto", threshold=, adaptive=false, detail=600, speckle=6, simplify=0.4, blur=0.8, at=, rot=)` | A list of paths traced from a PNG, JPEG or PGM: a sketch, a scan or a phone photo of a drawing. `mode="center"` follows the middle of each stroke (thinned to a skeleton, short spurs pruned, staircase smoothed), ready for `wire(paths, r=)`; it also prints the drawn stroke width so `r` can match it. `mode="outline"` follows the edges of the inked areas as closed loops. The longer side of the inked area becomes `size`, centred, image top toward +Y. Ink is the side that touches the image border less (`ink="dark"` or `"light"` to choose); the cut is automatic (Otsu) unless `threshold=` (0..1) is given. `adaptive=true` compares each pixel with its neighbourhood, for photos with shadows or uneven paper. `detail=` is the working size in pixels, `speckle=` drops dirt smaller than that many pixels. JPEGs may be baseline or progressive; the phone's rotation tag is applied. |
+| `silhouette("logo.png", size=10, depth=0.5, ...)` | The inked areas of an image (traced as with `mode="outline"`, holes kept) extruded `depth` thick, like `svg()`. Takes the same options as `trace()`. |
 | `piece \| wrap(r, at=0, inside=false)` | Bends a flat piece around a cylinder of radius `r` on the Y axis, the axis of a band made with `torus(...) \| rot(90, 0, 0)`, `pipe(..., axis=y)` or `size_curve()`. The piece's X runs around the band, centred at `at` degrees (0 = top, 90 = +X side, 180 = bottom); its Z becomes height off the surface, outward, or toward the centre with `inside=true`, where text then reads correctly from inside the ring. |
 
 To engrave, place the art from `z = -depth` to a little above 0 and cut it. To emboss, place it from a little below 0 and add it. The small overlap keeps the boolean away from touching surfaces.
@@ -139,6 +141,16 @@ _inner = text3d("FOREVER", 1.4, 0.6) | move(0, 0, -0.35) | wrap(8.5, at=180, ins
 _heart = svg("heart.svg", 4, 0.5) | move(0, 0, -0.1) | wrap(9.8)
 band = pipe(9.8, 8.5, 4, axis=y, segs=128) | cut(_inner) | add(_heart) | mat(metal="platinum 950")
 medal = heightmap("portrait.png", 12, 1.2, base=0.8)
+```
+
+From a drawing: trace a phone photo of a sketch, build it as wire, and engrave a logo.
+
+```text
+units("mm")
+_lines = trace("scroll_sketch.jpg", size=18, adaptive=true)
+brooch = wire(_lines, r=0.35) | mat(metal="18k yellow gold")
+_logo = silhouette("logo.png", 5, 0.4) | move(0, 0, -0.3) | wrap(9.8)
+band = pipe(9.8, 8.5, 4, axis=y, segs=128) | cut(_logo)
 ```
 
 Image and SVG files follow the same rules as `load()`: they are read from disk only where filesystem import is allowed (and inside `--allow-import-dir` roots); sandboxed servers take them as uploaded assets.

@@ -336,6 +336,45 @@ const MAX_PARSE_DEPTH: usize = 128;
 const MAX_BATCH_POINTS: usize = 512;
 
 /// Every item of a non-empty list as a mesh (a list piped or passed where a mesh is expected).
+/// Image tracing options shared by `trace()` and `silhouette()`.
+fn trace_opts(kw: &HashMap<String, Val>, ctx: &str) -> Result<sculta_core::relief::trace::Opts, String> {
+    use sculta_core::relief::trace::{Ink, Opts};
+    let mut o = Opts::default();
+    let num = |k: &str| kw.get(k).map(|v| v.as_num(ctx)).transpose();
+    if let Some(v) = num("detail")? {
+        if !(16.0..=4096.0).contains(&v) {
+            return Err(format!("{ctx}: detail must be 16..4096 pixels"));
+        }
+        o.detail = v as usize;
+    }
+    if let Some(v) = num("threshold")? {
+        if !(0.0..=1.0).contains(&v) {
+            return Err(format!("{ctx}: threshold must be 0..1"));
+        }
+        o.threshold = Some(v);
+    }
+    if let Some(v) = kw.get("ink") {
+        o.ink = match v.as_str(ctx)? {
+            "auto" => Ink::Auto,
+            "dark" | "black" => Ink::Dark,
+            "light" | "white" => Ink::Light,
+            other => return Err(format!("{ctx}: ink must be \"auto\", \"dark\" or \"light\", got \"{other}\"")),
+        };
+    }
+    if let Some(v) = kw.get("adaptive") {
+        o.adaptive = v.as_bool(ctx)?;
+    }
+    for (k, slot) in [("blur", &mut o.blur), ("simplify", &mut o.simplify), ("speckle", &mut o.speckle)] {
+        if let Some(v) = num(k)? {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(format!("{ctx}: {k} must be >= 0"));
+            }
+            *slot = v;
+        }
+    }
+    Ok(o)
+}
+
 /// A point list with 2D `(x, y)` or 3D `(x, y, z)` points.
 fn point_list(v: &Val, ctx: &str) -> Result<Vec<Vec3>, String> {
     match v {
@@ -588,6 +627,8 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "scroll" => 3,
         "wire" => 2,
         "beads" => 2,
+        "trace" => 2,
+        "silhouette" => 3,
         "filigree" => 2,
         "nurbs" | "bspline" => 3,
         "clearance" | "section" => 2,
@@ -736,6 +777,8 @@ const CALL_NAMES: &[&str] = &[
     "filigree",
     "svg",
     "heightmap",
+    "trace",
+    "silhouette",
     "relief",
     "text",
     "gear",
@@ -934,6 +977,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "scroll" => &["w", "width", "size", "turns", "kind", "segs", "at", "rot"],
         "wire" => &["path", "paths", "r", "radius", "strands", "twist", "pitch", "closed", "k", "res"],
         "beads" => &["path", "d", "diameter", "spacing", "closed", "k", "res"],
+        "trace" => &["src", "file", "size", "mode", "ink", "threshold", "adaptive", "blur", "simplify", "speckle", "detail", "at", "rot"],
+        "silhouette" => &["src", "file", "size", "depth", "d", "ink", "threshold", "adaptive", "blur", "simplify", "speckle", "detail", "rot", "rotate", "at", "center", "z0"],
         "filigree" => &["outline", "motif", "size", "wire", "frame", "rim", "strands", "granules", "k", "res"],
         "nurbs" | "bspline" => &[
             "points", "pts", "degree", "deg", "segs", "segments", "weights",
@@ -2223,6 +2268,64 @@ impl<'a> Parser<'a> {
                         .collect(),
                 ));
             }
+            "trace" => {
+                let src = kw
+                    .get("src")
+                    .or_else(|| kw.get("file"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing image file (PNG, JPEG or PGM)"))?
+                    .as_str(&ctx)?
+                    .to_string();
+                let size = get_num_any(1, &["size"], Some(10.0))?;
+                let mode = kw.get("mode").map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("center");
+                let center = match mode {
+                    "center" | "centre" | "centerline" | "lines" => true,
+                    "outline" | "outlines" | "edge" | "edges" => false,
+                    other => return Err(format!("{ctx}: mode must be \"center\" or \"outline\", got \"{other}\"")),
+                };
+                let o = trace_opts(&kw, &ctx)?;
+                let bytes = self.scene.load_asset_bytes(&src).map_err(|e| format!("{ctx}: {e}"))?;
+                let img = sculta_core::relief::image::decode_gray(&bytes).map_err(|e| format!("{ctx}: {e}"))?;
+                let t = sculta_core::relief::trace_paths(&img, &o, size, center).map_err(|e| format!("{ctx}: {e}"))?;
+                let rot = match kw.get("rot") {
+                    None => Vec3::ZERO,
+                    Some(Val::Num(a)) => Vec3::new(0.0, 0.0, *a),
+                    Some(v) => v.as_vec3(&ctx)?,
+                };
+                let at = kw.get("at").map(|v| v.as_vec3(&ctx)).transpose()?.unwrap_or(Vec3::ZERO);
+                let n = t.paths.len();
+                if center {
+                    self.scene.push_warning(format!(
+                        "{ctx}: {n} line(s), stroke width about {:.3} (wire r={:.3} matches the drawing)",
+                        t.stroke,
+                        t.stroke / 2.0
+                    ));
+                }
+                let paths: Vec<Val> = t
+                    .paths
+                    .into_iter()
+                    .map(|(p, closed)| {
+                        let mut m = PolyMesh::new();
+                        m.verts = p.iter().map(|&(x, y)| Vec3::new(x, y, 0.0)).collect();
+                        // A closed loop repeats its first point so a sweep or wire closes it.
+                        if closed && !m.verts.is_empty() {
+                            let first = m.verts[0];
+                            m.verts.push(first);
+                        }
+                        m.rotate_deg(rot.x, rot.y, rot.z);
+                        Val::List(
+                            m.verts
+                                .into_iter()
+                                .map(|q| {
+                                    let q = q + at;
+                                    Val::List(vec![Val::Num(q.x), Val::Num(q.y), Val::Num(q.z)])
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                return Ok(Val::List(paths));
+            }
             "bezier" => {
                 let ctrl = kw
                     .get("points")
@@ -3312,6 +3415,20 @@ impl<'a> Parser<'a> {
                 };
                 sculta_core::relief::heightfield(&img, w, l, depth, base, invert, cells, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "silhouette" => {
+                let src = kw
+                    .get("src")
+                    .or_else(|| kw.get("file"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing image file (PNG, JPEG or PGM)"))?
+                    .as_str(&ctx)?;
+                let size = get_num_any(1, &["size"], Some(10.0))?;
+                let depth = get_num_any(2, &["depth", "d"], Some(0.5))?;
+                let o = trace_opts(&kw, &ctx)?;
+                let bytes = self.scene.load_asset_bytes(src).map_err(|e| format!("{ctx}: {e}"))?;
+                let img = sculta_core::relief::image::decode_gray(&bytes).map_err(|e| format!("{ctx}: {e}"))?;
+                sculta_core::relief::silhouette(&img, &o, size, depth, 0.0, op_id).map_err(|e| format!("{ctx}: {e}"))?
             }
             "wire" | "beads" | "filigree" => {
                 use sculta_core::filigree as fg;

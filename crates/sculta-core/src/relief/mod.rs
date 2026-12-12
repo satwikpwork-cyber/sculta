@@ -8,7 +8,9 @@
 //!   onto (embossing) the band's outside or inside.
 
 pub mod image;
+pub mod jpeg;
 pub mod svg;
+pub mod trace;
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -71,8 +73,22 @@ pub fn svg_solid(src: &str, size: f64, depth: f64, z0: f64, segs: usize, op_id: 
         return Err("size and depth must be positive".into());
     }
     let raw = svg::svg_loops(src, segs)?;
+    // SVG is y-down: flip so the art reads upright from +Z.
+    let raw: Vec<Vec<Pt>> = raw.into_iter().map(|l| l.into_iter().map(|(x, y)| (x, -y)).collect()).collect();
+    loops_solid(&raw, size, depth, z0, op_id).map_err(|e| e.replace("the art", "the SVG art").replace("outline", "SVG outline"))
+}
+
+/// Extrude nested closed outlines (even-odd) into a solid, scaled so the longer side is `size`
+/// and centred on the origin.
+///
+/// # Errors
+/// No area, or an outline the extruder cannot triangulate.
+pub fn loops_solid(raw: &[Vec<Pt>], size: f64, depth: f64, z0: f64, op_id: u32) -> Result<PolyMesh, String> {
+    if !(size.is_finite() && size > 0.0 && depth.is_finite() && depth > 0.0) {
+        return Err("size and depth must be positive".into());
+    }
     let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-    for l in &raw {
+    for l in raw {
         for &(x, y) in l {
             lo = (lo.0.min(x), lo.1.min(y));
             hi = (hi.0.max(x), hi.1.max(y));
@@ -80,18 +96,18 @@ pub fn svg_solid(src: &str, size: f64, depth: f64, z0: f64, segs: usize, op_id: 
     }
     let span = (hi.0 - lo.0).max(hi.1 - lo.1);
     if span <= 0.0 {
-        return Err("the SVG art has no extent".into());
+        return Err("the art has no extent".into());
     }
     let k = size / span;
     let (cx, cy) = ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
     let eps = size * 1e-6;
     let loops: Vec<Vec<Pt>> = raw
         .iter()
-        .map(|l| clean(&l.iter().map(|&(x, y)| ((x - cx) * k, (cy - y) * k)).collect::<Vec<_>>(), eps))
+        .map(|l| clean(&l.iter().map(|&(x, y)| ((x - cx) * k, (y - cy) * k)).collect::<Vec<_>>(), eps))
         .filter(|l| l.len() >= 3 && signed_area(l).abs() > eps * eps * 10.0)
         .collect();
     if loops.is_empty() {
-        return Err("the SVG art has no filled area".into());
+        return Err("the art has no filled area".into());
     }
     // Even-odd nesting: depth = how many other outlines contain this one.
     let areas: Vec<f64> = loops.iter().map(|l| signed_area(l).abs()).collect();
@@ -124,7 +140,7 @@ pub fn svg_solid(src: &str, size: f64, depth: f64, z0: f64, segs: usize, op_id: 
         } else {
             crate::curves::make_extrude_2d_with_holes(&loops[i], &holes, z0, z0 + depth, op_id)
         }
-        .map_err(|e| format!("SVG outline {}: {e}", i + 1))?;
+        .map_err(|e| format!("outline {}: {e}", i + 1))?;
         pieces.push(m);
     }
     // Separate shapes that overlap (two strokes crossing) are fused; disjoint ones are kept as
@@ -146,7 +162,7 @@ pub fn svg_solid(src: &str, size: f64, depth: f64, z0: f64, segs: usize, op_id: 
     }
     for p in overlapping {
         out = crate::boolean::boolean_op(&out, &p, crate::boolean::BoolOp::Union, None, op_id)
-            .map_err(|e| format!("joining overlapping SVG shapes: {e}"))?;
+            .map_err(|e| format!("joining overlapping shapes: {e}"))?;
     }
     Ok(out)
 }
@@ -392,4 +408,56 @@ mod tests {
         assert!(MeshInvariants::compute(&inner).watertight);
         assert!((inner.signed_volume() - exact).abs() / exact < 1e-3);
     }
+}
+
+/// Trace an image and extrude its inked areas into a solid lying in XY from `z0` to
+/// `z0 + depth`, the inked area's longer side `size`.
+///
+/// # Errors
+/// A blank image, or outlines the extruder cannot triangulate.
+pub fn silhouette(img: &image::Gray, o: &trace::Opts, size: f64, depth: f64, z0: f64, op_id: u32) -> Result<PolyMesh, String> {
+    let f = trace::prepare(img, o)?;
+    let loops = trace::outline_loops(&f, o);
+    if loops.is_empty() {
+        return Err("tracing found no shapes (try a larger detail= or smaller speckle=)".into());
+    }
+    // Pixel y runs down: flip so the picture reads upright from +Z.
+    let flipped: Vec<Vec<Pt>> = loops.into_iter().map(|l| l.into_iter().map(|(x, y)| (x, -y)).collect()).collect();
+    loops_solid(&flipped, size, depth, z0, op_id)
+}
+
+/// Traced paths in model units (see [`trace`]), with a closed flag each.
+#[derive(Debug, Clone)]
+pub struct TracedPaths {
+    pub paths: Vec<(Vec<Pt>, bool)>,
+    /// Median stroke width in model units (centerlines only, else 0).
+    pub stroke: f64,
+    /// Model units per working-image pixel.
+    pub unit_per_px: f64,
+}
+
+/// Trace an image to centerlines (`center = true`) or outlines, scaled so the inked area's
+/// longer side is `size`.
+///
+/// # Errors
+/// A blank image or nothing left after speck removal.
+pub fn trace_paths(img: &image::Gray, o: &trace::Opts, size: f64, center: bool) -> Result<TracedPaths, String> {
+    if !(size.is_finite() && size > 0.0) {
+        return Err("size must be positive".into());
+    }
+    let f = trace::prepare(img, o)?;
+    let (px, stroke_px): (Vec<(Vec<Pt>, bool)>, f64) = if center {
+        trace::centerline_paths(&f, o)
+    } else {
+        (trace::outline_loops(&f, o).into_iter().map(|l| (l, true)).collect(), 0.0)
+    };
+    if px.is_empty() {
+        return Err("tracing found no lines (try a larger detail= or smaller speckle=)".into());
+    }
+    let (model, k) = trace::to_model(px.iter().map(|(p, _)| p), size);
+    Ok(TracedPaths {
+        paths: model.into_iter().zip(px.iter().map(|(_, c)| *c)).collect(),
+        stroke: stroke_px * k,
+        unit_per_px: k,
+    })
 }

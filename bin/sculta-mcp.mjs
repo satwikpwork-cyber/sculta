@@ -359,13 +359,16 @@ function consumedHelperExportNote(session, isScene) {
 }
 
 async function preloadLocalAssets(session, code) {
-  const re = /\b(?:load|import)\s*\(\s*(?:(?:path|file)\s*=\s*)?["']([^"']+)["']/g;
+  const meshes = /\b(?:load|import)\s*\(\s*(?:(?:path|file)\s*=\s*)?["']([^"']+)["']/g;
+  // Art and image files for svg(), heightmap()/relief(), trace() and silhouette(); inline SVG
+  // markup and bare path data have no file extension and are left alone.
+  const images = /\b(?:svg|heightmap|relief|trace|silhouette)\s*\(\s*(?:(?:src|file|path)\s*=\s*)?["']([^"'<]+\.(?:svg|png|jpe?g|pgm))["']/gi;
   const seen = new Set();
-  for (const m of code.matchAll(re)) {
+  for (const m of [...code.matchAll(meshes), ...code.matchAll(images)]) {
     const key = m[1].trim();
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    assertInsideRoots(key, "load() path");
+    assertInsideRoots(key, "file path");
     try {
       const bytes = await readFile(key);
       session.insertAsset(key, bytes);

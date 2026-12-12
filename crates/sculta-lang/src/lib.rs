@@ -168,7 +168,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,ior=1.5,dispersion=0,thickness=0,double_sided=false,metal=,stone=) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep,svg,heightmap,wrap) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load,blend,blend_cut,blend_intersect,offset) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report,spiral,scroll,wire,beads,filigree)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep,svg,heightmap,trace,silhouette,wrap) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load,blend,blend_cut,blend_intersect,offset) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report,spiral,scroll,wire,beads,filigree)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -206,6 +206,8 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "wrap" => Some("piece | wrap(r, at=0, inside=false)"),
         "spiral" => Some("spiral(r0, r1, turns=3, segs=32, at=, rot=)"),
         "scroll" => Some("scroll(w, turns=1.5, kind=\"s\"|\"c\", segs=32, at=, rot=)"),
+        "trace" => Some("trace(\"img.png|.jpg\", size=10, mode=\"center\"|\"outline\", ink=\"auto\", threshold=, adaptive=false, detail=600, speckle=6)"),
+        "silhouette" => Some("silhouette(\"img.png|.jpg\", size=10, depth=0.5, ink=\"auto\", threshold=, adaptive=false, detail=600)"),
         "wire" => Some("wire(path or [paths], r=0.3, strands=1, twist=, closed=false, k=, res=)"),
         "beads" => Some("beads(path, d=0.5, spacing=d*1.05, closed=false, k=, res=)"),
         "filigree" => Some("filigree(outline, motif=\"scroll\"|\"c\"|\"spiral\"|\"wave\", size=4, wire=0.25, frame=, rim=0, strands=3, granules=0, k=, res=)"),
@@ -237,7 +239,9 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` -> tapered/twisted 3D rail sweep\n\
              Engraving & relief (art lies in XY, z from 0 up, +Z faces the viewer):\n\
              - `svg(\"logo.svg\" | \"<svg...>\" | \"M0 0 L...\", size=10, depth=0.5, segs=12)` -> extruded filled shapes (path/polygon/rect/circle/ellipse, transforms; text must be converted to paths); longer side = size, centred\n\
-             - `heightmap(\"img.png|pgm\", size=10 or (w, l), depth=0.5, base=, invert=false, res=)` -> relief solid, bright = high, flat back at z=0\n\
+             - `heightmap(\"img.png|jpg|pgm\", size=10 or (w, l), depth=0.5, base=, invert=false, res=)` -> relief solid, bright = high, flat back at z=0\n\
+             - `trace(\"sketch.jpg|png\", size=10, mode=\"center\"|\"outline\", ink=\"auto\"|\"dark\"|\"light\", threshold=, adaptive=false, detail=600, speckle=6, simplify=0.4, at=, rot=)` -> list of point paths from a drawing or photo; longer side of the ink = size. center = stroke centrelines for `wire(paths, r=)` (prints the drawn stroke width), outline = closed edges. adaptive=true for photos with shadows\n\
+             - `silhouette(\"logo.png|jpg\", size=10, depth=0.5, ...trace options)` -> the inked areas of an image extruded (holes kept), like svg()\n\
              - `piece | wrap(r, at=0, inside=false)` -> bend around a Y-axis band of radius r (at = degrees, 0 = top); z becomes height off the surface. Engrave: art from z=-depth to +0.1, then `band | cut(art)`; emboss: from z=-0.1, then `add`. `inside=true` for the inner surface (text reads from inside)."
         ),
         "uv" | "normals" => Ok(

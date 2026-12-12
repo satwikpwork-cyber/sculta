@@ -1,4 +1,5 @@
-//! Grayscale image decoding for heightmaps: PNG (with a small built-in inflate) and PGM.
+//! Grayscale image decoding for heightmaps and tracing: PNG (with a small built-in inflate),
+//! JPEG (see [`super::jpeg`]) and PGM.
 //!
 //! Zero dependencies. PNG: every color type, bit depths 1-16, all five row filters,
 //! non-interlaced only. Alpha is composited over black (transparent = lowest).
@@ -29,17 +30,19 @@ impl Gray {
     }
 }
 
-/// Decode a PNG or PGM (P2/P5) file into grayscale.
+/// Decode a PNG, JPEG or PGM (P2/P5) file into grayscale.
 ///
 /// # Errors
 /// Unknown format, corrupt data, interlaced PNG, or an image over 16 megapixels.
 pub fn decode_gray(bytes: &[u8]) -> Result<Gray, String> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
         decode_png(bytes)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        super::jpeg::decode(bytes)
     } else if bytes.starts_with(b"P5") || bytes.starts_with(b"P2") {
         decode_pgm(bytes)
     } else {
-        Err("unsupported image (use a PNG or PGM heightmap)".into())
+        Err("unsupported image (use a PNG, JPEG or PGM)".into())
     }
 }
 

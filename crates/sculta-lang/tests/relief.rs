@@ -95,3 +95,39 @@ fn errors_are_clear() {
     let e = eval_script(&mut s, Dialect::Pipe, r#"x = heightmap("a.png")"#).unwrap_err().to_string();
     assert!(e.contains("upload 'a.png'"), "{e}");
 }
+
+#[test]
+fn trace_feeds_wire_and_silhouette_builds_a_solid() {
+    let mut s = run(&format!(
+        r#"units("mm")
+lines = trace("{DATA}/trace_sketch.jpg", size=20)
+art = wire(lines, r=0.25)
+loops = trace("{DATA}/trace_logo.png", 12, mode="outline", at=(0, 0, 1))
+rim = wire(loops, r=0.2)
+logo = silhouette("{DATA}/trace_logo.png", 12, 0.8)
+"#
+    ))
+    .unwrap();
+    for p in ["art", "rim", "logo"] {
+        sound(&s, p);
+    }
+    let art = s.get_part("art").unwrap().aabb();
+    // Portrait drawing: the longer (vertical) side of the centrelines is 20, plus the wire.
+    assert!((art.max.y - art.min.y - 20.5).abs() < 0.3 && art.max.x - art.min.x < 15.0, "{art:?}");
+    let rim = s.get_part("rim").unwrap().aabb();
+    assert!((rim.min.z - 0.8).abs() < 0.05 && (rim.max.z - 1.2).abs() < 0.05, "{rim:?}");
+    let logo = s.get_part("logo").unwrap().aabb();
+    assert!((logo.max.x - logo.min.x - 12.0).abs() < 1e-6 && (logo.max.z - 0.8).abs() < 1e-9);
+    let w = s.take_warnings().join("\n");
+    assert!(w.contains("stroke width about"), "{w}");
+}
+
+#[test]
+fn trace_rejects_bad_options() {
+    let e = run(&format!(r#"t = trace("{DATA}/trace_logo.png", mode="sketch")"#)).unwrap_err();
+    assert!(e.contains("mode must be"), "{e}");
+    let e = run(&format!(r#"t = trace("{DATA}/trace_logo.png", ink="red")"#)).unwrap_err();
+    assert!(e.contains("ink must be"), "{e}");
+    let e = run(&format!(r#"t = silhouette("{DATA}/trace_logo.png", threshold=2)"#)).unwrap_err();
+    assert!(e.contains("threshold must be"), "{e}");
+}
