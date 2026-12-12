@@ -336,6 +336,46 @@ const MAX_PARSE_DEPTH: usize = 128;
 const MAX_BATCH_POINTS: usize = 512;
 
 /// Every item of a non-empty list as a mesh (a list piped or passed where a mesh is expected).
+/// The target and settings of `drape()`.
+fn drape_settings(first: Option<&Val>, kw: &HashMap<String, Val>, ctx: &str) -> Result<(PolyMesh, sculta_core::relief::drape::Drape), String> {
+    use sculta_core::relief::drape::{Drape, Mode};
+    let target = first
+        .or_else(|| kw.get("target"))
+        .or_else(|| kw.get("on"))
+        .ok_or(format!("{ctx}: missing the target surface (a mesh)"))?
+        .as_mesh(ctx)?;
+    let axis_of = |v: &Val| -> Result<Vec3, String> {
+        match v {
+            Val::Str(a) => match a.to_ascii_lowercase().as_str() {
+                "x" => Ok(Vec3::new(1.0, 0.0, 0.0)),
+                "y" => Ok(Vec3::new(0.0, 1.0, 0.0)),
+                "z" => Ok(Vec3::new(0.0, 0.0, 1.0)),
+                other => Err(format!("{ctx}: axis must be \"x\", \"y\", \"z\" or a vector, got \"{other}\"")),
+            },
+            other => other.as_vec3(ctx),
+        }
+    };
+    let mode = if let Some(a) = kw.get("axis") {
+        if kw.contains_key("dir") {
+            return Err(format!("{ctx}: give dir= (project) or axis= (around an axis), not both"));
+        }
+        Mode::Radial {
+            axis: axis_of(a)?,
+            angle_deg: kw.get("angle").map(|v| v.as_num(ctx)).transpose()?.unwrap_or(0.0),
+            inside: kw.get("inside").map(|v| v.as_bool(ctx)).transpose()?.unwrap_or(false),
+        }
+    } else {
+        if kw.contains_key("angle") || kw.contains_key("inside") {
+            return Err(format!("{ctx}: angle= and inside= need axis= (drape around an axis)"));
+        }
+        Mode::Project { dir: kw.get("dir").map(axis_of).transpose()?.map_or(Vec3::new(0.0, 0.0, -1.0), |d| d) }
+    };
+    let bb = target.aabb();
+    let origin = kw.get("at").map(|v| v.as_vec3(ctx)).transpose()?.unwrap_or((bb.min + bb.max) * 0.5);
+    let step = kw.get("step").map(|v| v.as_num(ctx)).transpose()?;
+    Ok((target, Drape { mode, origin, step }))
+}
+
 /// Image tracing options shared by `trace()` and `silhouette()`.
 fn trace_opts(kw: &HashMap<String, Val>, ctx: &str) -> Result<sculta_core::relief::trace::Opts, String> {
     use sculta_core::relief::trace::{Ink, Opts};
@@ -700,6 +740,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "vcolor" | "bake_color" => 1,
         "solidify" | "deform" | "bisect" => 3,
         "blend" | "blend_cut" | "blend_intersect" | "offset" => 1,
+        "drape" => 1,
         "wrap" => 3,
         _ => return None,
     })
@@ -897,6 +938,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "blend_intersect",
     "offset",
     "wrap",
+    "drape",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -1110,6 +1152,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "blend" | "blend_cut" | "blend_intersect" => &["other", "k", "radius", "res"],
         "offset" => &["d", "dist", "res"],
         "wrap" => &["r", "radius", "at", "angle", "inside"],
+        "drape" => &["target", "on", "dir", "axis", "at", "angle", "inside", "step"],
         "bisect" => &["normal", "offset", "clear_inner"],
         "group" => &["path", "name"],
         _ => return None,
@@ -3010,13 +3053,27 @@ impl<'a> Parser<'a> {
             | "color" | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
             | "unwrap" | "uv" | "tangents" | "decal_anchor" | "anchor" | "vcolor"
             | "bake_color" | "remesh" | "bisect" | "pivot" | "blend" | "blend_cut"
-            | "blend_intersect" | "offset" | "wrap" => {
+            | "blend_intersect" | "offset" | "wrap" | "drape" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
                 let mut rest = pos;
                 let first = rest.remove(0);
                 let was_list = matches!(first, Val::List(_));
+                // `drape(paths, target, ...)`: point paths in, point paths out (for wire()).
+                if name == "drape" && matches!(&first, Val::List(items) if items.first().is_some_and(|it| matches!(it, Val::List(_)))) {
+                    let Val::List(items) = &first else { unreachable!() };
+                    let nested = items.first().is_some_and(|it| matches!(it, Val::List(inner) if inner.first().is_some_and(|x| matches!(x, Val::List(_)))));
+                    let paths: Vec<Vec<Vec3>> = if nested {
+                        items.iter().map(|it| point_list(it, &ctx)).collect::<Result<_, _>>()?
+                    } else {
+                        vec![point_list(&first, &ctx)?]
+                    };
+                    let (target, d) = drape_settings(rest.first(), &kw, &ctx)?;
+                    let out = sculta_core::relief::drape::drape_paths(&paths, &target, &d).map_err(|e| format!("{ctx}: {e}"))?;
+                    let to_val = |p: Vec<Vec3>| Val::List(p.into_iter().map(|q| Val::List(vec![Val::Num(q.x), Val::Num(q.y), Val::Num(q.z)])).collect());
+                    return Ok(if nested { Val::List(out.into_iter().map(to_val).collect()) } else { to_val(out.into_iter().next().unwrap_or_default()) });
+                }
                 // `blend([a, b, c], k=)`: blend the list's members with each other, not their
                 // hard union with nothing.
                 if was_list
@@ -5117,6 +5174,10 @@ impl<'a> Parser<'a> {
                 .map_err(|e| format!("{ctx}: {e}"))?;
                 self.organic_note(&ctx, k, res, &info);
                 Ok(out)
+            }
+            "drape" => {
+                let (target, d) = drape_settings(pos.first(), &kw, &ctx)?;
+                sculta_core::relief::drape::drape_mesh(&mesh, &target, &d).map_err(|e| format!("{ctx}: {e}"))
             }
             "wrap" => {
                 let r = kw

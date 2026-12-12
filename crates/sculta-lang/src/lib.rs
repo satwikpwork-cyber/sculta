@@ -168,7 +168,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,ior=1.5,dispersion=0,thickness=0,double_sided=false,metal=,stone=) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep,svg,heightmap,trace,silhouette,wrap) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load,blend,blend_cut,blend_intersect,offset) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report,spiral,scroll,wire,beads,filigree)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep,svg,heightmap,trace,silhouette,wrap,drape) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load,blend,blend_cut,blend_intersect,offset) scene(group,inst,decal_anchor) jewel(gem,gems,gem_overlap,cutter,prongs,microprongs,auto_prongs,distribute,size_curve,ring_size,relax,instance_faces,weight,design_report,spiral,scroll,wire,beads,filigree)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -204,6 +204,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "svg" => Some("svg(\"file.svg\" or \"<svg...>\" or \"M0 0 L...\", size=10, depth=0.5, segs=12)"),
         "heightmap" | "relief" => Some("heightmap(\"img.png\", size=10 or (w, l), depth=0.5, base=, invert=false, res=)"),
         "wrap" => Some("piece | wrap(r, at=0, inside=false)"),
+        "drape" => Some("piece | drape(target, dir=(0,0,-1) | axis=\"y\", angle=0, inside=false, at=, step=)  or  drape(paths, target, ...)"),
         "spiral" => Some("spiral(r0, r1, turns=3, segs=32, at=, rot=)"),
         "scroll" => Some("scroll(w, turns=1.5, kind=\"s\"|\"c\", segs=32, at=, rot=)"),
         "trace" => Some("trace(\"img.png|.jpg\", size=10, mode=\"center\"|\"outline\", ink=\"auto\", threshold=, adaptive=false, detail=600, speckle=6)"),
@@ -242,7 +243,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `heightmap(\"img.png|jpg|pgm\", size=10 or (w, l), depth=0.5, base=, invert=false, res=)` -> relief solid, bright = high, flat back at z=0\n\
              - `trace(\"sketch.jpg|png\", size=10, mode=\"center\"|\"outline\", ink=\"auto\"|\"dark\"|\"light\", threshold=, adaptive=false, detail=600, speckle=6, simplify=0.4, at=, rot=)` -> list of point paths from a drawing or photo; longer side of the ink = size. center = stroke centrelines for `wire(paths, r=)` (prints the drawn stroke width), outline = closed edges. adaptive=true for photos with shadows\n\
              - `silhouette(\"logo.png|jpg\", size=10, depth=0.5, ...trace options)` -> the inked areas of an image extruded (holes kept), like svg()\n\
-             - `piece | wrap(r, at=0, inside=false)` -> bend around a Y-axis band of radius r (at = degrees, 0 = top); z becomes height off the surface. Engrave: art from z=-depth to +0.1, then `band | cut(art)`; emboss: from z=-0.1, then `add`. `inside=true` for the inner surface (text reads from inside)."
+             - `piece | wrap(r, at=0, inside=false)` -> bend around a Y-axis band of radius r (at = degrees, 0 = top); z becomes height off the surface. Engrave: art from z=-depth to +0.1, then `band | cut(art)`; emboss: from z=-0.1, then `add`. `inside=true` for the inner surface (text reads from inside).\n\
+             - `piece | drape(target, dir=(0,0,-1), at=)` -> lay flat art onto any surface (dome, cabochon, pendant face): projected along dir, lifted z along the surface normal. `piece | drape(target, axis=\"y\", angle=0, inside=false)` -> like wrap() but onto the real surface of an oval/tapered/domed band. `drape(paths, target, ...)` does the same to point paths for wire()."
         ),
         "uv" | "normals" => Ok(
             "Sculta-Pipe // Smooth Normals, Tangents & LSCM UVs:\n\
