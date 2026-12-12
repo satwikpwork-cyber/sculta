@@ -98,16 +98,16 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 
 ## Organic shapes
 
-`blend`, `blend_cut`, `blend_intersect` and `offset` model with signed distance fields: each solid becomes a distance field on a voxel grid, the fields combine with a smooth minimum, and Surface Nets turns the result back into a mesh. Joins grow a fillet instead of a hard crease, so leaves melt into a stem, a bezel flows into a shank, and blobs read as one cast piece. The output is always watertight and manifold.
+`blend`, `blend_cut`, `blend_intersect` and `offset` model with signed distance fields: each solid becomes a distance field on a voxel grid, the fields combine with a smooth minimum, and Surface Nets turns the result back into a mesh. Joins grow a fillet instead of a hard crease, so leaves melt into a stem, a bezel flows into a shank, and blobs read as one cast piece. The output is always watertight and manifold. Away from the fillets, vertices are placed with the inputs' exact surface normals (dual contouring), so flat faces stay flat and the sharp edges and corners of the inputs (a bezel rim, a band's edge, a cut seat) stay sharp; only the joins are rounded.
 
 | Call | Result |
 | --- | --- |
-| `a \| blend(b, k=0.5, res=)`, `a \| blend([b, c], k=)`, `blend([a, b, c], k=)` | Smooth union. `k` is the fillet radius in model units; `k=0` is a hard union (voxelized). |
+| `a \| blend(b, k=0.5, res=, sharp=true)`, `a \| blend([b, c], k=)`, `blend([a, b, c], k=)` | Smooth union. `k` is the fillet radius in model units; `k=0` is a hard union (voxelized). `sharp=false` gives the older all-soft look, where every edge is slightly rounded. |
 | `a \| blend_cut(b, k=)` | Carve `b` (or the smooth union of a list) out of `a`, rounding the cut edge. |
 | `a \| blend_intersect(b, k=)` | Keep only what lies in both, with rounded edges. |
-| `a \| offset(d, res=)` | Grow (`d > 0`, every edge becomes round) or shrink (`d < 0`) a solid by `d`. |
+| `a \| offset(d, res=, sharp=true)` | Grow (`d > 0`, every edge becomes round) or shrink (`d < 0`) a solid by `d`. |
 
-`res=` is the voxel size (`0`, the default, picks the bounding-box diagonal / 160). Use about `k / 4` or finer for a visible fillet; a warning says when `k` is under two voxels, or when the grid (capped at 8 million voxels) forced a coarser `res`. The result keeps the base part's material and gets smooth shading. Blends produce dense meshes, so blend the metal first and then cut gem seats into it.
+`res=` is the voxel size. The default picks it from the work: fine enough for three voxels across the thinnest input (its typical thickness, 2 x volume / area) and two across the fillet `k`, never coarser than 1/160 of the bounding-box diagonal nor finer than 1/1200. Use about `k / 4` or finer for a very smooth fillet; a warning says when `k` is under two voxels, or when the grid (capped at 8 million voxels) forced a coarser `res`. The result keeps the base part's material and gets smooth shading. Blends produce dense meshes, so blend the metal first and then cut gem seats into it.
 
 ```text
 units("mm")
@@ -182,7 +182,7 @@ Wire work is built from exact round wires (capsule chains) and balls on a voxel 
 | --- | --- |
 | `spiral(r0, r1, turns=3, segs=32, at=, rot=)` | Point list: an Archimedean spiral in XY from radius `r0` out to `r1` (negative `turns` winds clockwise). |
 | `scroll(w, turns=1.5, kind="s", segs=32, at=, rot=)` | Point list: an S scroll (ends curl opposite ways) or C scroll (`kind="c"`, same way), `w` wide, centred. `rot=` turns it about Z (degrees, or `(rx, ry, rz)`), then `at=` moves it. |
-| `wire(path or [paths], r=0.3, strands=1, twist=6r, closed=false, k=)` | Round wire along one or more point lists. `strands=2..6` twists a rope of overall radius `r` with one full turn every `twist`. |
+| `wire(path or [paths], r=0.3, r_end=, strands=1, twist=6r, closed=false, k=)` | Round wire along one or more point lists. `strands=2..6` twists a rope of overall radius `r` with one full turn every `twist`. `r_end=` tapers the wire from `r` at the start to `r_end` at the end (by length), for tendrils and scroll tails; `r=[r0, r1, ...]` gives one radius per point of a single path for any profile (a swelling leaf vein, a bead-and-reel). Tapered wires are smooth cones between points, open, and not twisted. |
 | `beads(path, d=0.5, spacing=1.05d, closed=false)` | Balls of diameter `d` every `spacing` along a path: granulation when `spacing > d`, fused milgrain beading when `spacing < d`. |
 | `filigree(outline, motif="scroll", size=4, wire=0.25, frame=1.4 wire, rim=0, strands=3, granules=0, res=)` | A lace panel. A frame wire runs along the closed `outline` (2D or 3D points), and motifs (`"scroll"`, `"c"`, `"spiral"`, `"wave"`) `size` wide are tiled in offset rows, every other row turned, and clipped to the outline. Short solder bridges join any motif that does not touch its neighbours, so the panel is always one piece. `rim=` adds a twisted rope border outside the frame and `granules=` a ring of balls outside that. |
 

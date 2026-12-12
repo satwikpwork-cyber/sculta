@@ -13,8 +13,58 @@ use crate::organic::{contour, plan_grid, smin, BlendInfo};
 #[derive(Debug, Clone)]
 pub struct Stroke {
     pub pts: Vec<Vec3>,
+    /// Radius (the largest radius when `radii` is given).
     pub r: f64,
     pub closed: bool,
+    /// Per-point radii for a tapered wire (same length as `pts`); empty = `r` throughout.
+    pub radii: Vec<f64>,
+}
+
+impl Stroke {
+    /// A wire of one radius.
+    pub fn new(pts: Vec<Vec3>, r: f64, closed: bool) -> Self {
+        Stroke { pts, r, closed, radii: Vec::new() }
+    }
+
+    /// A wire whose radius runs linearly (by length) from `r0` at the start to `r1` at the end.
+    pub fn tapered(pts: Vec<Vec3>, r0: f64, r1: f64) -> Self {
+        let mut len = vec![0.0f64; pts.len()];
+        for i in 1..pts.len() {
+            len[i] = len[i - 1] + (pts[i] - pts[i - 1]).len();
+        }
+        let total = len.last().copied().unwrap_or(0.0).max(1e-300);
+        let radii = len.iter().map(|l| r0 + (r1 - r0) * l / total).collect();
+        Stroke { pts, r: r0.max(r1), closed: false, radii }
+    }
+}
+
+/// Distance to a "round cone": the hull of a ball of radius `ra` at `a` and `rb` at `b`.
+#[inline]
+fn round_cone_dist(p: Vec3, a: Vec3, b: Vec3, ra: f64, rb: f64) -> f64 {
+    let ba = b - a;
+    let l2 = ba.len_sq();
+    let rr = ra - rb;
+    // One ball inside the other (or a zero-length segment): the bigger ball.
+    if rr * rr >= l2 {
+        return ((p - a).len() - ra).min((p - b).len() - rb);
+    }
+    let a2 = l2 - rr * rr;
+    let il2 = 1.0 / l2;
+    let pa = p - a;
+    let y = pa.dot(ba);
+    let z = y - l2;
+    let xv = pa * l2 - ba * y;
+    let x2 = xv.len_sq();
+    let y2 = y * y * l2;
+    let z2 = z * z * l2;
+    let k = rr.signum() * rr * rr * x2;
+    if z.signum() * a2 * z2 > k {
+        return (x2 + z2).sqrt() * il2 - rb;
+    }
+    if y.signum() * a2 * y2 < k {
+        return (x2 + y2).sqrt() * il2 - ra;
+    }
+    ((x2 * a2 * il2).sqrt() + y * rr) * il2 - ra
 }
 
 /// A ball (granule).
@@ -54,7 +104,10 @@ pub fn build(strokes: &[Stroke], beads: &[Bead], k: f64, res: f64, max_cells: us
         if !(s.r.is_finite() && s.r > 0.0) || s.pts.len() < 2 {
             return Err("every wire needs a positive radius and at least 2 points".into());
         }
-        rmin = rmin.min(s.r);
+        if !s.radii.is_empty() && (s.radii.len() != s.pts.len() || s.radii.iter().any(|r| !(r.is_finite() && *r > 0.0))) {
+            return Err("a tapered wire needs one positive radius per point".into());
+        }
+        rmin = rmin.min(s.radii.iter().copied().fold(s.r, f64::min));
         for &p in &s.pts {
             grow(p, s.r);
         }
@@ -83,7 +136,8 @@ pub fn build(strokes: &[Stroke], beads: &[Bead], k: f64, res: f64, max_cells: us
     // One element at a time in a scratch field (hard min within it), then smooth-min it in.
     let mut scratch = vec![f32::MAX; g.len()];
     let mut touched: Vec<usize> = Vec::new();
-    let splat = |a: Vec3, b: Vec3, r: f64, scratch: &mut Vec<f32>, touched: &mut Vec<usize>| {
+    let splat = |a: Vec3, b: Vec3, ra: f64, rb: f64, scratch: &mut Vec<f32>, touched: &mut Vec<usize>| {
+        let r = ra.max(rb);
         let pad = r + band;
         let (x0, x1) = (cell(a.x.min(b.x) - pad, g.origin.x, nx, false), cell(a.x.max(b.x) + pad, g.origin.x, nx, true));
         let (y0, y1) = (cell(a.y.min(b.y) - pad, g.origin.y, ny, false), cell(a.y.max(b.y) + pad, g.origin.y, ny, true));
@@ -92,7 +146,8 @@ pub fn build(strokes: &[Stroke], beads: &[Bead], k: f64, res: f64, max_cells: us
             for y in y0..=y1 {
                 let row = g.idx(0, y, z);
                 for x in x0..=x1 {
-                    let d = (seg_dist(g.pos(x, y, z), a, b) - r) as f32;
+                    let p = g.pos(x, y, z);
+                    let d = if ra == rb { seg_dist(p, a, b) - ra } else { round_cone_dist(p, a, b, ra, rb) } as f32;
                     if d < band_f {
                         let c = &mut scratch[row + x];
                         if *c == f32::MAX {
@@ -116,13 +171,15 @@ pub fn build(strokes: &[Stroke], beads: &[Bead], k: f64, res: f64, max_cells: us
     for s in strokes {
         let n = s.pts.len();
         let segs = if s.closed { n } else { n - 1 };
+        let rad = |i: usize| if s.radii.len() == n { s.radii[i] } else { s.r };
         for i in 0..segs {
-            splat(s.pts[i], s.pts[(i + 1) % n], s.r, &mut scratch, &mut touched);
+            let j = (i + 1) % n;
+            splat(s.pts[i], s.pts[j], rad(i), rad(j), &mut scratch, &mut touched);
         }
         merge(&mut scratch, &mut touched, &mut field);
     }
     for b in beads {
-        splat(b.c, b.c, b.r, &mut scratch, &mut touched);
+        splat(b.c, b.c, b.r, b.r, &mut scratch, &mut touched);
         merge(&mut scratch, &mut touched, &mut field);
     }
     let mut out = contour(&mut field, &g, op_id, "filigree")?;
@@ -251,7 +308,7 @@ pub fn twisted(path: &[Vec3], closed: bool, r: f64, strands: usize, pitch: f64) 
                     pts[i] + (u * a.cos() + v * a.sin()) * off
                 })
                 .collect();
-            Stroke { pts: p, r: rs, closed }
+            Stroke::new(p, rs, closed)
         })
         .collect()
 }
@@ -385,7 +442,7 @@ pub fn connect(strokes: &mut Vec<Stroke>, bridge_r: f64) {
         parent[ri] = rj;
         groups -= 1;
         if gap > -0.2 * bridge_r {
-            strokes.push(Stroke { pts: vec![a, b], r: bridge_r, closed: false });
+            strokes.push(Stroke::new(vec![a, b], bridge_r, false));
         }
     }
 }
@@ -423,7 +480,7 @@ fn motifs(outline: &[(f64, f64)], motif: &str, size: f64, wire: f64, frame: f64)
     }
     let mut strokes = Vec::new();
     if frame > 0.0 {
-        strokes.push(Stroke { pts: outline.iter().map(|&(x, y)| Vec3::new(x, y, 0.0)).collect(), r: frame, closed: true });
+        strokes.push(Stroke::new(outline.iter().map(|&(x, y)| Vec3::new(x, y, 0.0)).collect(), frame, true));
     }
     let rows = ((hi.1 - lo.1) / row_h).ceil() as i64 + 1;
     let cols = ((hi.0 - lo.0) / col_w).ceil() as i64 + 2;
@@ -442,7 +499,7 @@ fn motifs(outline: &[(f64, f64)], motif: &str, size: f64, wire: f64, frame: f64)
             for run in clip(&placed, outline) {
                 let len: f64 = run.windows(2).map(|w| (w[1] - w[0]).len()).sum();
                 if len > wire * 3.0 {
-                    strokes.push(Stroke { pts: run, r: wire, closed: false });
+                    strokes.push(Stroke::new(run, wire, false));
                 }
             }
         }
@@ -486,7 +543,7 @@ mod tests {
 
     #[test]
     fn straight_wire_volume_is_a_capsule() {
-        let s = Stroke { pts: vec![Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0)], r: 0.5, closed: false };
+        let s = Stroke::new(vec![Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0)], 0.5, false);
         let (m, _) = build(&[s], &[], 0.0, 0.04, DEFAULT_MAX_CELLS, 0).unwrap();
         let inv = MeshInvariants::compute(&m);
         assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");

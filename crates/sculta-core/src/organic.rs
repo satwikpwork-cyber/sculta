@@ -69,10 +69,10 @@ fn triangles(mesh: &PolyMesh) -> Vec<[Vec3; 3]> {
     tris
 }
 
-/// Narrow-band signed distance of `mesh` on `g`: exact within `band`, clamped to `±band` beyond.
-/// Negative inside (by winding number along +X rays).
-fn signed_distance(mesh: &PolyMesh, g: &Grid, band: f64) -> Vec<f32> {
-    let tris = triangles(mesh);
+/// Narrow-band signed distance of a triangle soup on `g`: exact within `band`, clamped to `±band`
+/// beyond, negative inside (by winding number along +X rays). Also returns each voxel's closest
+/// triangle (`u32::MAX` beyond the band).
+fn signed_distance_tris(tris: &[[Vec3; 3]], g: &Grid, band: f64) -> (Vec<f32>, Vec<u32>) {
     let [nx, ny, nz] = g.n;
     let h = g.h;
     let inv_h = 1.0 / h;
@@ -83,13 +83,14 @@ fn signed_distance(mesh: &PolyMesh, g: &Grid, band: f64) -> Vec<f32> {
     let seed = (1.25 * h).min(band);
     let mut dist = vec![band_f; g.len()];
     let mut cp: Vec<[f32; 3]> = vec![[f32::NAN; 3]; g.len()];
+    let mut tri_of: Vec<u32> = vec![u32::MAX; g.len()];
     let cell = |v: f64, o: f64, n: usize, up: bool| -> usize {
         let t = (v - o) * inv_h;
         let i = if up { t.ceil() } else { t.floor() };
         (i.max(0.0) as usize).min(n - 1)
     };
     let pad = Vec3::new(seed, seed, seed);
-    for t in &tris {
+    for (ti, t) in tris.iter().enumerate() {
         let lo = Vec3::new(
             t[0].x.min(t[1].x).min(t[2].x),
             t[0].y.min(t[1].y).min(t[2].y),
@@ -122,6 +123,7 @@ fn signed_distance(mesh: &PolyMesh, g: &Grid, band: f64) -> Vec<f32> {
                     if d < cur {
                         dist[row + x] = d;
                         cp[row + x] = [q.x as f32, q.y as f32, q.z as f32];
+                        tri_of[row + x] = ti as u32;
                     }
                 }
             }
@@ -140,6 +142,7 @@ fn signed_distance(mesh: &PolyMesh, g: &Grid, band: f64) -> Vec<f32> {
         let mut next = Vec::new();
         for &c in &frontier {
             let q = cp[c];
+            let tc = tri_of[c];
             let x = c % nx;
             let y = (c / nx) % ny;
             let z = c / (nx * ny);
@@ -157,6 +160,7 @@ fn signed_distance(mesh: &PolyMesh, g: &Grid, band: f64) -> Vec<f32> {
                 if d < dist[nb] && d < band_f {
                     dist[nb] = d;
                     cp[nb] = q;
+                    tri_of[nb] = tc;
                     if stamp[nb] != round {
                         stamp[nb] = round;
                         next.push(nb);
@@ -173,7 +177,7 @@ fn signed_distance(mesh: &PolyMesh, g: &Grid, band: f64) -> Vec<f32> {
     let jy = 1.137e-7 * h;
     let jz = 2.713e-7 * h;
     let mut hits: Vec<Vec<(f64, i32)>> = vec![Vec::new(); ny * nz];
-    for t in &tris {
+    for t in tris {
         let (a, b, c) = (t[0], t[1], t[2]);
         let det = (b.y - a.y) * (c.z - a.z) - (b.z - a.z) * (c.y - a.y);
         if det.abs() < 1e-300 {
@@ -229,7 +233,217 @@ fn signed_distance(mesh: &PolyMesh, g: &Grid, band: f64) -> Vec<f32> {
             }
         }
     }
-    dist
+    (dist, tri_of)
+}
+
+/// Where each voxel's distance came from, so the contour can place vertices with exact surface
+/// normals (dual contouring) and keep sharp edges and corners of the inputs.
+pub(crate) struct Hermite {
+    /// Triangles of each source mesh.
+    pub(crate) tris: Vec<Vec<[Vec3; 3]>>,
+    /// Corner normals of each triangle: smooth across soft edges of the input (so curved
+    /// faces stay curved), sharp across creases (so edges stay sharp).
+    pub(crate) corner_n: Vec<Vec<[Vec3; 3]>>,
+    /// Per voxel: [`SRC_NONE`], [`SRC_BLENDED`] (inside a fillet: use the field gradient), or
+    /// `mesh << 33 | flip << 32 | triangle` (`flip`: the solid lies on the triangle's front).
+    pub(crate) src: Vec<u64>,
+}
+
+/// Corner normals of a triangle soup, averaging across shared vertices only where the faces
+/// meet at less than 35 degrees (the default smoothing angle).
+pub(crate) fn corner_normals(tris: &[[Vec3; 3]]) -> Vec<[Vec3; 3]> {
+    let fn_: Vec<Vec3> = tris.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0])).collect();
+    // Weld corners by exact position.
+    let key = |p: Vec3| (p.x.to_bits(), p.y.to_bits(), p.z.to_bits());
+    let mut at: std::collections::HashMap<(u64, u64, u64), Vec<u32>> = std::collections::HashMap::new();
+    for (i, t) in tris.iter().enumerate() {
+        for &p in t {
+            at.entry(key(p)).or_default().push(i as u32);
+        }
+    }
+    let cos_lim = 35f64.to_radians().cos();
+    tris.iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let ni = fn_[i];
+            let nil = ni.len();
+            let unit = if nil > 1e-300 { ni / nil } else { Vec3::ZERO };
+            std::array::from_fn(|c| {
+                let mut sum = Vec3::ZERO;
+                for &j in &at[&key(t[c])] {
+                    let nj = fn_[j as usize];
+                    let l = nj.len();
+                    if l > 1e-300 && (nj / l).dot(unit) >= cos_lim {
+                        sum = sum + nj;
+                    }
+                }
+                if sum.len() > 1e-300 { sum.normalized() } else { unit }
+            })
+        })
+        .collect()
+}
+
+pub(crate) const SRC_NONE: u64 = u64::MAX;
+pub(crate) const SRC_BLENDED: u64 = u64::MAX - 1;
+
+#[inline]
+fn pack_src(mesh: usize, tri: u32, flip: bool) -> u64 {
+    if tri == u32::MAX {
+        SRC_NONE
+    } else {
+        (mesh as u64) << 33 | u64::from(flip) << 32 | u64::from(tri)
+    }
+}
+
+#[inline]
+fn flip_src(s: u64) -> u64 {
+    if s >= SRC_BLENDED {
+        s
+    } else {
+        s ^ (1 << 32)
+    }
+}
+
+/// Combine `b` into `a` with a smooth min (`max = false`) or max, tracking which input wins.
+fn combine(a: &mut [f32], sa: &mut [u64], b: &[f32], sb: &[u64], k: f32, max: bool) {
+    for i in 0..a.len() {
+        let (x, y) = (a[i], b[i]);
+        let (out, take_b) = if max { (smax(x, y, k), y > x) } else { (smin(x, y, k), y < x) };
+        if k > 0.0 && (x - y).abs() < k {
+            sa[i] = SRC_BLENDED;
+        } else if take_b {
+            sa[i] = sb[i];
+        }
+        a[i] = out;
+    }
+}
+
+/// The outward normal of the result surface at `p`, from the triangles closest to the two
+/// voxels of its grid edge, or `None` inside a fillet.
+fn hermite_normal(hm: &Hermite, p: Vec3, voxels: [usize; 2], cell: &[usize; 8], h: f64) -> Option<Vec3> {
+    if voxels.iter().any(|&v| hm.src[v] == SRC_BLENDED) {
+        return None;
+    }
+    let mut best: Option<(f64, Vec3)> = None;
+    let mut seen: [u64; 8] = [SRC_NONE; 8];
+    for (k, &v) in cell.iter().enumerate() {
+        let s = hm.src[v];
+        if s >= SRC_BLENDED || seen[..k].contains(&s) {
+            continue;
+        }
+        seen[k] = s;
+        let mesh = (s >> 33) as usize;
+        let flip = (s >> 32) & 1 == 1;
+        let t = hm.tris.get(mesh)?.get((s & 0xFFFF_FFFF) as usize)?;
+        let q = closest_pt_on_tri(p, t[0], t[1], t[2]);
+        let fnorm = (t[1] - t[0]).cross(t[2] - t[0]);
+        if fnorm.len() < 1e-300 {
+            continue;
+        }
+        let fnorm = fnorm.normalized();
+        let d = (p - q).len();
+        let n = if d > h * 1e-3 {
+            let dir = (p - q) / d;
+            if dir.dot(fnorm) >= 0.0 { dir } else { dir * -1.0 }
+        } else {
+            // On the surface: the input's own (smooth or creased) normal at q.
+            let cn = hm.corner_n.get(mesh).and_then(|c| c.get((s & 0xFFFF_FFFF) as usize));
+            match cn {
+                Some(cn) => {
+                    let (e0, e1, e2) = (t[1] - t[0], t[2] - t[0], q - t[0]);
+                    let (d00, d01, d11, d20, d21) = (e0.dot(e0), e0.dot(e1), e1.dot(e1), e2.dot(e0), e2.dot(e1));
+                    let den = d00 * d11 - d01 * d01;
+                    if den.abs() < 1e-300 {
+                        fnorm
+                    } else {
+                        let v = (d11 * d20 - d01 * d21) / den;
+                        let w = (d00 * d21 - d01 * d20) / den;
+                        let n = cn[0] * (1.0 - v - w) + cn[1] * v + cn[2] * w;
+                        if n.len() > 1e-12 { n.normalized() } else { fnorm }
+                    }
+                }
+                None => fnorm,
+            }
+        };
+        let n = if flip { n * -1.0 } else { n };
+        if best.as_ref().is_none_or(|b| d < b.0) {
+            best = Some((d, n));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Smallest-error point for planes through `ps` with normals `ns`, pulled toward their mean
+/// along directions the planes leave free. Returns the point and how many independent normal
+/// directions there are (2 or 3 = an edge or a corner).
+fn qef(ps: &[Vec3], ns: &[Vec3]) -> (Vec3, usize) {
+    let n = ps.len() as f64;
+    let c = ps.iter().fold(Vec3::ZERO, |s, &p| s + p) / n;
+    let mut m = [[0.0f64; 3]; 3];
+    let mut r = [0.0f64; 3];
+    for (p, nn) in ps.iter().zip(ns) {
+        let a = [nn.x, nn.y, nn.z];
+        let d = nn.dot(*p - c);
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] += a[i] * a[j];
+            }
+            r[i] += a[i] * d;
+        }
+    }
+    // Jacobi eigen-decomposition of the symmetric 3x3 matrix.
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..24 {
+        let (mut p, mut q, mut off) = (0usize, 1usize, 0.0f64);
+        for i in 0..3 {
+            for j in i + 1..3 {
+                if m[i][j].abs() > off {
+                    off = m[i][j].abs();
+                    p = i;
+                    q = j;
+                }
+            }
+        }
+        if off < 1e-12 {
+            break;
+        }
+        let theta = (m[q][q] - m[p][p]) / (2.0 * m[p][q]);
+        let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+        let t = if theta == 0.0 { 1.0 } else { t };
+        let (cs, sn) = (1.0 / (t * t + 1.0).sqrt(), t / (t * t + 1.0).sqrt());
+        for k in 0..3 {
+            let (mkp, mkq) = (m[k][p], m[k][q]);
+            m[k][p] = cs * mkp - sn * mkq;
+            m[k][q] = sn * mkp + cs * mkq;
+        }
+        for k in 0..3 {
+            let (mpk, mqk) = (m[p][k], m[q][k]);
+            m[p][k] = cs * mpk - sn * mqk;
+            m[q][k] = sn * mpk + cs * mqk;
+        }
+        for row in &mut v {
+            let (vp, vq) = (row[p], row[q]);
+            row[p] = cs * vp - sn * vq;
+            row[q] = sn * vp + cs * vq;
+        }
+    }
+    let ev = [m[0][0], m[1][1], m[2][2]];
+    let top = ev.iter().cloned().fold(0.0f64, f64::max);
+    let mut y = [0.0f64; 3];
+    let mut rank = 0;
+    for k in 0..3 {
+        // Directions within about 30 degrees of each other count as one (a soft curve, not
+        // a crease), so only real edges and corners pull vertices.
+        if ev[k] > top.max(1e-12) * 0.25 {
+            rank += 1;
+            // Component of r along eigenvector k, divided by its eigenvalue.
+            let proj = (0..3).map(|i| v[i][k] * r[i]).sum::<f64>() / ev[k];
+            for i in 0..3 {
+                y[i] += v[i][k] * proj;
+            }
+        }
+    }
+    (c + Vec3::new(y[0], y[1], y[2]), rank)
 }
 
 /// Polynomial smooth minimum (blend radius `k`).
@@ -267,7 +481,10 @@ pub(crate) fn plan_grid(lo: Vec3, hi: Vec3, pad: f64, res: f64, max_cells: usize
                 (n[1] - 1) as f64 * h,
                 (n[2] - 1) as f64 * h,
             );
-            let origin = (lo + hi) * 0.5 - span * 0.5;
+            // A small odd shift keeps grid planes off the round-number faces most models have
+            // (a box side exactly on a voxel layer reads as noise on that face).
+            let shift = Vec3::new(0.2137, 0.1713, 0.1291) * h;
+            let origin = (lo + hi) * 0.5 - span * 0.5 + shift;
             return (Grid { origin, h, n }, coarsened);
         }
         h *= 1.15;
@@ -277,6 +494,12 @@ pub(crate) fn plan_grid(lo: Vec3, hi: Vec3, pad: f64, res: f64, max_cells: usize
 
 /// Contour the zero level of `field` (negative inside) into a watertight Surface Nets mesh.
 pub(crate) fn contour(field: &mut [f32], g: &Grid, op_id: u32, tag: &str) -> Result<PolyMesh, String> {
+    contour_hermite(field, g, op_id, tag, None)
+}
+
+/// [`contour`], placing vertices by dual contouring where `herm` gives exact surface normals,
+/// so flat faces stay flat and sharp edges and corners stay sharp.
+pub(crate) fn contour_hermite(field: &mut [f32], g: &Grid, op_id: u32, tag: &str, herm: Option<&Hermite>) -> Result<PolyMesh, String> {
     let [nx, ny, nz] = g.n;
     // Keep the outer layer strictly outside so the surface closes.
     for z in 0..nz {
@@ -307,6 +530,19 @@ pub(crate) fn contour(field: &mut [f32], g: &Grid, op_id: u32, tag: &str) -> Res
     ];
     let mut out = PolyMesh::new();
     let mut cell_vert = vec![u32::MAX; g.len()];
+    let mut sharp: Vec<bool> = Vec::new();
+    let mut mass_pts: Vec<Vec3> = Vec::new();
+    let mut ps: Vec<Vec3> = Vec::with_capacity(12);
+    let mut ns: Vec<Vec3> = Vec::with_capacity(12);
+    // Field gradient at a voxel by central differences (for fillets).
+    let grad = |x: usize, y: usize, z: usize| -> Option<Vec3> {
+        if x == 0 || y == 0 || z == 0 || x + 1 >= nx || y + 1 >= ny || z + 1 >= nz {
+            return None;
+        }
+        let f = |x: usize, y: usize, z: usize| f64::from(field[g.idx(x, y, z)]);
+        let d = Vec3::new(f(x + 1, y, z) - f(x - 1, y, z), f(x, y + 1, z) - f(x, y - 1, z), f(x, y, z + 1) - f(x, y, z - 1));
+        (d.len() > 1e-12).then(|| d.normalized())
+    };
     for z in 0..(nz - 1) {
         for y in 0..(ny - 1) {
             for x in 0..(nx - 1) {
@@ -336,16 +572,63 @@ pub(crate) fn contour(field: &mut [f32], g: &Grid, op_id: u32, tag: &str) -> Res
                 };
                 let mut sum = Vec3::ZERO;
                 let mut cnt = 0usize;
+                ps.clear();
+                ns.clear();
+                let mut exact = true;
                 for &(a, b) in &CUBE_EDGES {
                     if ((mask >> a) & 1) != ((mask >> b) & 1) {
                         let va = f64::from(field[ids[a]]);
                         let vb = f64::from(field[ids[b]]);
                         let t = if (va - vb).abs() > 1e-30 { (va / (va - vb)).clamp(0.0, 1.0) } else { 0.5 };
-                        sum += corner(a) + (corner(b) - corner(a)) * t;
+                        let p = corner(a) + (corner(b) - corner(a)) * t;
+                        sum += p;
                         cnt += 1;
+                        if let Some(hm) = herm {
+                            match hermite_normal(hm, p, [ids[a], ids[b]], &ids, g.h) {
+                                Some(n) => {
+                                    ps.push(p);
+                                    ns.push(n);
+                                }
+                                None => {
+                                    exact = false;
+                                    let near = if va.abs() <= vb.abs() { a } else { b };
+                                    let (cx, cy, cz) = (x + (near & 1), y + ((near >> 1) & 1), z + ((near >> 2) & 1));
+                                    if let Some(n) = grad(cx, cy, cz) {
+                                        ps.push(p);
+                                        ns.push(n);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                let vi = out.add_vert(sum / cnt as f64);
+                let mass = sum / cnt as f64;
+                // Dual contouring only where every normal is exact; fillets and anything else
+                // keep the plain Surface Nets average, which never folds.
+                // Two sheets of surface in one cell (a thin fin or a knife edge) point opposite
+                // ways; dual contouring would fold there.
+                let opposed = ns.iter().enumerate().any(|(i, a)| ns[i + 1..].iter().any(|b| a.dot(*b) < -0.6));
+                let (pos, is_sharp) = if herm.is_some() && exact && !opposed && ps.len() >= 2 {
+                    let (q, rank) = qef(&ps, &ns);
+                    // Keep the vertex inside its own cell, a little off the cell walls, so two
+                    // cells sharing a feature that lies on their common wall never produce the
+                    // same point. Solutions far outside fall back to the mean.
+                    let (lo, hi) = (p0, p0 + Vec3::new(g.h, g.h, g.h));
+                    let far = g.h * 0.5;
+                    let way_out = q.x < lo.x - far || q.y < lo.y - far || q.z < lo.z - far || q.x > hi.x + far || q.y > hi.y + far || q.z > hi.z + far;
+                    if way_out {
+                        (mass, false)
+                    } else {
+                        let m = g.h * 0.05;
+                        let c = Vec3::new(q.x.clamp(lo.x + m, hi.x - m), q.y.clamp(lo.y + m, hi.y - m), q.z.clamp(lo.z + m, hi.z - m));
+                        (c, exact && rank >= 2)
+                    }
+                } else {
+                    (mass, false)
+                };
+                let vi = out.add_vert(pos);
+                sharp.push(is_sharp);
+                mass_pts.push(mass);
                 cell_vert[ids[0]] = vi as u32;
             }
         }
@@ -354,19 +637,102 @@ pub(crate) fn contour(field: &mut [f32], g: &Grid, op_id: u32, tag: &str) -> Res
     if out.faces.is_empty() {
         return Err("the blend is empty (nothing left inside)".into());
     }
-    taubin(&mut out, 4);
+    let moved = out.verts.iter().zip(&mass_pts).any(|(p, m)| *p != *m);
+    if !moved {
+        taubin(&mut out, 4, &[]);
+        return finish_contour(out, op_id);
+    }
+    // The plain Surface Nets mesh (vertices at the crossing means) as a fold-free reference.
+    let mut reference = out.clone();
+    reference.verts.clone_from(&mass_pts);
+    taubin(&mut reference, 4, &[]);
+    taubin(&mut out, 4, &sharp);
+    split_quads(&mut out, &sharp);
+    // Where a dual-contoured face turned far from the reference face, put its corners back.
+    for _ in 0..4 {
+        let mut fixed_any = false;
+        for f in &out.faces {
+            let v = &f.verts;
+            if v.len() != 3 {
+                continue;
+            }
+            let n = |m: &[Vec3]| (m[v[1]] - m[v[0]]).cross(m[v[2]] - m[v[0]]);
+            let (a, r) = (n(&out.verts), n(&reference.verts));
+            let l = a.len() * r.len();
+            if l > 1e-300 && a.dot(r) / l < 0.3 {
+                for &k in v.iter() {
+                    if out.verts[k] != reference.verts[k] {
+                        out.verts[k] = reference.verts[k];
+                        fixed_any = true;
+                    }
+                }
+            }
+        }
+        if !fixed_any {
+            break;
+        }
+    }
+    reference.faces.clone_from(&out.faces);
+    // Snapping vertices onto edges and corners leaves a few sliver triangles beside them; a
+    // light QEM pass collapses those first (they cost nothing to remove).
+    let tris: usize = out.faces.len();
+    out.ensure_outward_winding();
+    let out = crate::ops::decimate_mesh(&out, 1.0, Some((tris * 96 / 100).min(MAX_OUT_TRIS)), op_id)?;
+    let candidate = finish_contour(out, op_id)?;
+    // Last line of defence: if faces still cross, use the plain Surface Nets result.
+    if crate::boolean::check_self_intersections(&candidate, 8_000_000) == crate::boolean::OverlapCheck::Overlap {
+        return finish_contour(reference, op_id);
+    }
+    Ok(candidate)
+}
+
+fn finish_contour(mut out: PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     out.ensure_outward_winding();
     // Fine grids make very dense meshes; thin them with a watertight QEM pass so results stay
     // well inside the per-part face budget.
-    if out.faces.len() * 2 > MAX_OUT_TRIS {
+    let tri_count: usize = out.faces.iter().map(|f| f.verts.len().saturating_sub(2)).sum();
+    if tri_count > MAX_OUT_TRIS {
         out = crate::ops::decimate_mesh(&out, 1.0, Some(MAX_OUT_TRIS), op_id)?;
     }
     Ok(out)
 }
 
+/// Split each quad along the diagonal that follows a sharp edge (both ends sharp), or else the
+/// one whose two triangles bend least, so dual-contoured creases do not fold.
+fn split_quads(m: &mut PolyMesh, sharp: &[bool]) {
+    let faces = std::mem::take(&mut m.faces);
+    for f in faces {
+        if f.verts.len() != 4 {
+            m.faces.push(f);
+            continue;
+        }
+        let [a, b, c, d] = [f.verts[0], f.verts[1], f.verts[2], f.verts[3]];
+        let p = |i: usize| m.verts[i];
+        let nrm = |x: usize, y: usize, z: usize| (p(y) - p(x)).cross(p(z) - p(x));
+        let bend = |n1: Vec3, n2: Vec3| {
+            let l = n1.len() * n2.len();
+            if l < 1e-300 { -1.0 } else { n1.dot(n2) / l }
+        };
+        let ac = bend(nrm(a, b, c), nrm(a, c, d));
+        let bd = bend(nrm(a, b, d), nrm(b, c, d));
+        let s = |i: usize| sharp.get(i).copied().unwrap_or(false);
+        let use_ac = match (s(a) && s(c), s(b) && s(d)) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => ac >= bd,
+        };
+        let tris: [[usize; 3]; 2] = if use_ac { [[a, b, c], [a, c, d]] } else { [[a, b, d], [b, c, d]] };
+        for t in tris {
+            let mut nf = f.clone();
+            nf.verts = smallvec::smallvec![t[0], t[1], t[2]];
+            m.faces.push(nf);
+        }
+    }
+}
+
 /// Volume-preserving Taubin smoothing: removes the voxel terracing Surface Nets leaves on
 /// slanted flat faces without shrinking the shape.
-fn taubin(m: &mut PolyMesh, passes: usize) {
+fn taubin(m: &mut PolyMesh, passes: usize, fixed: &[bool]) {
     let nv = m.verts.len();
     let mut nbrs: Vec<Vec<usize>> = vec![Vec::with_capacity(6); nv];
     for f in &m.faces {
@@ -387,7 +753,7 @@ fn taubin(m: &mut PolyMesh, passes: usize) {
         for factor in [0.5f64, -0.53] {
             prev.copy_from_slice(&m.verts);
             for (vi, nb) in nbrs.iter().enumerate() {
-                if nb.is_empty() {
+                if nb.is_empty() || fixed.get(vi).copied().unwrap_or(false) {
                     continue;
                 }
                 let mut avg = Vec3::ZERO;
@@ -399,6 +765,33 @@ fn taubin(m: &mut PolyMesh, passes: usize) {
             }
         }
     }
+}
+
+/// A typical thickness of a solid: `2 * volume / area` (a slab's thickness, a rod's radius).
+fn thickness(m: &PolyMesh) -> f64 {
+    let (mut vol, mut area) = (0.0, 0.0);
+    for [a, b, c] in triangles(m) {
+        vol += a.dot(b.cross(c)) / 6.0;
+        area += (b - a).cross(c - a).len() / 2.0;
+    }
+    if area > 1e-300 { 2.0 * vol.abs() / area } else { 0.0 }
+}
+
+/// Automatic voxel size: fine enough for the thinnest input (three voxels across it) and for the
+/// fillet (two across it), never coarser than 1/160 of the diagonal nor finer than 1/1200.
+fn auto_res(meshes: &[&PolyMesh], lo: Vec3, hi: Vec3, k: f64) -> f64 {
+    let diag = (hi - lo).len().max(1e-9);
+    let mut r = diag / 160.0;
+    for m in meshes {
+        let t = thickness(m);
+        if t > 0.0 {
+            r = r.min(t / 3.0);
+        }
+    }
+    if k > 0.0 {
+        r = r.min(k / 2.0);
+    }
+    r.max(diag / 1200.0)
 }
 
 fn bounds(meshes: &[&PolyMesh]) -> (Vec3, Vec3) {
@@ -435,6 +828,7 @@ fn finish(mut out: PolyMesh, base: &PolyMesh) -> PolyMesh {
 ///
 /// # Errors
 /// Empty inputs, a non-finite `k`, or an empty result.
+#[expect(clippy::too_many_arguments, reason = "public blend entry point")]
 pub fn blend(
     base: &PolyMesh,
     others: &[PolyMesh],
@@ -442,6 +836,7 @@ pub fn blend(
     k: f64,
     res: f64,
     max_cells: usize,
+    sharp: bool,
     op_id: u32,
 ) -> Result<(PolyMesh, BlendInfo), String> {
     if base.faces.is_empty() || others.iter().any(|m| m.faces.is_empty()) {
@@ -455,6 +850,7 @@ pub fn blend(
         BlendMode::Union => bounds(&all),
         BlendMode::Cut | BlendMode::Intersect => bounds(&[base]),
     };
+    let res = if res > 0.0 { res } else { auto_res(&all, lo, hi, k) };
     let (g, coarsened) = plan_grid(lo, hi, k + 3.0 * res.max(0.0), res, max_cells);
     // Re-pad with the final voxel size so the contour never touches the border.
     let (g, coarsened) = if g.h > res {
@@ -465,31 +861,38 @@ pub fn blend(
     };
     let band = k + 2.5 * g.h;
     let kf = k as f32;
-    let mut field = signed_distance(base, &g, band);
+    let tris: Vec<Vec<[Vec3; 3]>> = all.iter().map(|m| triangles(m)).collect();
+    let field_of = |i: usize| -> (Vec<f32>, Vec<u64>) {
+        let (f, t) = signed_distance_tris(&tris[i], &g, band);
+        let src = t.into_iter().map(|t| pack_src(i, t, false)).collect();
+        (f, src)
+    };
+    let (mut field, mut src) = field_of(0);
     match mode {
         BlendMode::Union => {
-            for m in others {
-                let f = signed_distance(m, &g, band);
-                for (a, b) in field.iter_mut().zip(&f) {
-                    *a = smin(*a, *b, kf);
-                }
+            for i in 1..all.len() {
+                let (f, sf) = field_of(i);
+                combine(&mut field, &mut src, &f, &sf, kf, false);
             }
         }
         BlendMode::Cut | BlendMode::Intersect => {
             // The tools combine with each other first (smooth union), then with the base.
-            let mut tool = signed_distance(&others[0], &g, band);
-            for m in &others[1..] {
-                let f = signed_distance(m, &g, band);
-                for (a, b) in tool.iter_mut().zip(&f) {
-                    *a = if mode == BlendMode::Cut { smin(*a, *b, kf) } else { smax(*a, *b, kf) };
+            let (mut tool, mut stool) = field_of(1);
+            for i in 2..all.len() {
+                let (f, sf) = field_of(i);
+                combine(&mut tool, &mut stool, &f, &sf, kf, mode == BlendMode::Intersect);
+            }
+            if mode == BlendMode::Cut {
+                for (v, s) in tool.iter_mut().zip(stool.iter_mut()) {
+                    *v = -*v;
+                    *s = flip_src(*s);
                 }
             }
-            for (a, b) in field.iter_mut().zip(&tool) {
-                *a = if mode == BlendMode::Cut { smax(*a, -*b, kf) } else { smax(*a, *b, kf) };
-            }
+            combine(&mut field, &mut src, &tool, &stool, kf, true);
         }
     }
-    let out = contour(&mut field, &g, op_id, "blend")?;
+    let herm = sharp.then(|| Hermite { corner_n: tris.iter().map(|t| corner_normals(t)).collect(), tris, src });
+    let out = contour_hermite(&mut field, &g, op_id, "blend", herm.as_ref())?;
     Ok((
         finish(out, base),
         BlendInfo { res: g.h, cells: g.n, coarsened },
@@ -505,6 +908,7 @@ pub fn offset(
     d: f64,
     res: f64,
     max_cells: usize,
+    sharp: bool,
     op_id: u32,
 ) -> Result<(PolyMesh, BlendInfo), String> {
     if mesh.faces.is_empty() {
@@ -514,6 +918,7 @@ pub fn offset(
         return Err(format!("offset distance must be finite (got {d})"));
     }
     let (lo, hi) = bounds(&[mesh]);
+    let res = if res > 0.0 { res } else { auto_res(&[mesh], lo, hi, d.abs()) };
     let grow = d.max(0.0);
     let (g, coarsened) = plan_grid(lo, hi, grow + 3.0 * res.max(0.0), res, max_cells);
     let (g, coarsened) = if g.h > res {
@@ -523,12 +928,14 @@ pub fn offset(
         (g, coarsened)
     };
     let band = d.abs() + 2.5 * g.h;
-    let mut field = signed_distance(mesh, &g, band);
+    let tris = triangles(mesh);
+    let (mut field, t) = signed_distance_tris(&tris, &g, band);
     let df = d as f32;
     for v in &mut field {
         *v -= df;
     }
-    let out = contour(&mut field, &g, op_id, "offset")
+    let herm = sharp.then(|| Hermite { src: t.into_iter().map(|t| pack_src(0, t, false)).collect(), corner_n: vec![corner_normals(&tris)], tris: vec![tris] });
+    let out = contour_hermite(&mut field, &g, op_id, "offset", herm.as_ref())
         .map_err(|_| format!("offset({d}) removes the whole solid"))?;
     Ok((finish(out, mesh), BlendInfo { res: g.h, cells: g.n, coarsened }))
 }
@@ -549,8 +956,8 @@ mod tests {
     fn blend_two_spheres_is_watertight_with_a_neck() {
         let a = sphere(1.0, Vec3::new(-0.9, 0.0, 0.0));
         let b = sphere(1.0, Vec3::new(0.9, 0.0, 0.0));
-        let (hard, _) = blend(&a, &[b.clone()], BlendMode::Union, 0.0, 0.03, DEFAULT_MAX_CELLS, 1).unwrap();
-        let (soft, _) = blend(&a, &[b], BlendMode::Union, 0.6, 0.03, DEFAULT_MAX_CELLS, 1).unwrap();
+        let (hard, _) = blend(&a, &[b.clone()], BlendMode::Union, 0.0, 0.03, DEFAULT_MAX_CELLS, true, 1).unwrap();
+        let (soft, _) = blend(&a, &[b], BlendMode::Union, 0.6, 0.03, DEFAULT_MAX_CELLS, true, 1).unwrap();
         for m in [&hard, &soft] {
             let inv = MeshInvariants::compute(m);
             assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
@@ -568,12 +975,12 @@ mod tests {
     fn smooth_cut_and_offset() {
         let a = sphere(1.0, Vec3::ZERO);
         let b = sphere(0.6, Vec3::new(1.0, 0.0, 0.0));
-        let (cut, _) = blend(&a, &[b], BlendMode::Cut, 0.2, 0.03, DEFAULT_MAX_CELLS, 1).unwrap();
+        let (cut, _) = blend(&a, &[b], BlendMode::Cut, 0.2, 0.03, DEFAULT_MAX_CELLS, true, 1).unwrap();
         assert!(MeshInvariants::compute(&cut).watertight);
         assert!(cut.signed_volume() < a.signed_volume() * 0.95);
-        let (grown, _) = offset(&a, 0.25, 0.03, DEFAULT_MAX_CELLS, 1).unwrap();
+        let (grown, _) = offset(&a, 0.25, 0.03, DEFAULT_MAX_CELLS, true, 1).unwrap();
         let r = (grown.signed_volume() * 3.0 / (4.0 * std::f64::consts::PI)).cbrt();
         assert!((r - 1.25).abs() < 0.02, "grown radius {r}");
-        assert!(offset(&a, -2.0, 0.05, DEFAULT_MAX_CELLS, 1).is_err());
+        assert!(offset(&a, -2.0, 0.05, DEFAULT_MAX_CELLS, true, 1).is_err());
     }
 }

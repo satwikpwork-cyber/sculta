@@ -1017,7 +1017,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "bezier" => &["points", "pts", "segs", "segments"],
         "spiral" => &["r0", "r1", "turns", "segs", "at", "rot"],
         "scroll" => &["w", "width", "size", "turns", "kind", "segs", "at", "rot"],
-        "wire" => &["path", "paths", "r", "radius", "strands", "twist", "pitch", "closed", "k", "res"],
+        "wire" => &["path", "paths", "r", "radius", "r_end", "strands", "twist", "pitch", "closed", "k", "res"],
         "beads" => &["path", "d", "diameter", "spacing", "closed", "k", "res"],
         "trace" => &["src", "file", "size", "mode", "ink", "threshold", "adaptive", "blur", "simplify", "speckle", "detail", "at", "rot"],
         "silhouette" => &["src", "file", "size", "depth", "d", "ink", "threshold", "adaptive", "blur", "simplify", "speckle", "detail", "rot", "rotate", "at", "center", "z0"],
@@ -1149,8 +1149,8 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
             "multiply",
         ],
         "remesh" => &["voxel_size", "size"],
-        "blend" | "blend_cut" | "blend_intersect" => &["other", "k", "radius", "res"],
-        "offset" => &["d", "dist", "res"],
+        "blend" | "blend_cut" | "blend_intersect" => &["other", "k", "radius", "res", "sharp"],
+        "offset" => &["d", "dist", "res", "sharp"],
         "wrap" => &["r", "radius", "at", "angle", "inside"],
         "drape" => &["target", "on", "dir", "axis", "at", "angle", "inside", "step"],
         "bisect" => &["normal", "offset", "clear_inner"],
@@ -3506,20 +3506,60 @@ impl<'a> Parser<'a> {
                 };
                 let (strokes, beads, k) = match name {
                     "wire" => {
-                        let r = get_num_any(1, &["r", "radius"], Some(0.3))?;
+                        // r= a number, or one radius per point of a single path (a taper of any shape).
+                        let r_val = kw.get("r").or_else(|| kw.get("radius")).or_else(|| pos.get(1));
+                        let per_point: Option<Vec<f64>> = match r_val {
+                            Some(Val::List(items)) => Some(items.iter().map(|v| v.as_num(&ctx)).collect::<Result<_, _>>()?),
+                            _ => None,
+                        };
+                        let r = match (&per_point, r_val) {
+                            (Some(list), _) => list.iter().copied().fold(0.0f64, f64::max),
+                            (None, Some(v)) => v.as_num(&ctx)?,
+                            (None, None) => 0.3,
+                        };
+                        let r_end = kw.get("r_end").map(|v| v.as_num(&ctx)).transpose()?;
                         let strands = whole_count(kw.get("strands").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0), &ctx)?;
                         let pitch = kw.get("twist").or_else(|| kw.get("pitch")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(r * 6.0);
                         if !(r > 0.0 && pitch > 0.0) {
                             return Err(format!("{ctx}: r and twist must be positive"));
                         }
-                        let mut st = Vec::new();
-                        for p in &paths {
-                            if strands >= 2 {
-                                st.extend(fg::twisted(p, closed, r, strands, pitch));
-                            } else {
-                                st.push(fg::Stroke { pts: p.clone(), r, closed });
+                        let tapered = per_point.is_some() || r_end.is_some();
+                        if tapered && strands >= 2 {
+                            return Err(format!("{ctx}: a tapered wire (r_end= or a list of radii) cannot also be twisted (strands=)"));
+                        }
+                        if tapered && closed {
+                            return Err(format!("{ctx}: a tapered wire must be open (closed=false)"));
+                        }
+                        if let Some(e) = r_end {
+                            if !(e.is_finite() && e > 0.0) {
+                                return Err(format!("{ctx}: r_end must be positive"));
                             }
                         }
+                        let mut st = Vec::new();
+                        for p in &paths {
+                            if let Some(list) = &per_point {
+                                if paths.len() != 1 || list.len() != p.len() {
+                                    return Err(format!(
+                                        "{ctx}: a list of radii needs one path and one radius per point (path has {} points, got {} radii)",
+                                        p.len(),
+                                        list.len()
+                                    ));
+                                }
+                                if list.iter().any(|v| !(v.is_finite() && *v > 0.0)) {
+                                    return Err(format!("{ctx}: every radius must be positive"));
+                                }
+                                let mut s = fg::Stroke::new(p.clone(), r, false);
+                                s.radii.clone_from(list);
+                                st.push(s);
+                            } else if let Some(e) = r_end {
+                                st.push(fg::Stroke::tapered(p.clone(), r, e));
+                            } else if strands >= 2 {
+                                st.extend(fg::twisted(p, closed, r, strands, pitch));
+                            } else {
+                                st.push(fg::Stroke::new(p.clone(), r, closed));
+                            }
+                        }
+                        let r = if let Some(e) = r_end { r.min(e) } else { per_point.as_ref().map_or(r, |l| l.iter().copied().fold(r, f64::min)) };
                         let k = kw.get("k").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(if strands >= 2 { r * 0.15 } else { r * 0.5 });
                         (st, Vec::new(), k)
                     }
@@ -5169,6 +5209,7 @@ impl<'a> Parser<'a> {
                     k,
                     res,
                     sculta_core::organic::DEFAULT_MAX_CELLS,
+                    kw.get("sharp").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(true),
                     op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))?;
@@ -5214,6 +5255,7 @@ impl<'a> Parser<'a> {
                     d,
                     res,
                     sculta_core::organic::DEFAULT_MAX_CELLS,
+                    kw.get("sharp").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(true),
                     op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))?;
