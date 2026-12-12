@@ -8,6 +8,7 @@
 //!   onto (embossing) the band's outside or inside.
 
 pub mod image;
+pub mod drape;
 pub mod jpeg;
 pub mod svg;
 pub mod trace;
@@ -253,9 +254,22 @@ pub fn heightfield(
     Ok(m)
 }
 
-/// Split every triangle crossing the planes `x = x0 + k * step`, sharing the new vertices along
+/// Split every triangle crossing the planes `x = k * step`, sharing the new vertices along
 /// shared edges so the mesh stays watertight.
 fn slice_x(mesh: &PolyMesh, step: f64) -> PolyMesh {
+    slice_axis(mesh, step, 0)
+}
+
+fn comp(v: Vec3, axis: usize) -> f64 {
+    match axis {
+        0 => v.x,
+        1 => v.y,
+        _ => v.z,
+    }
+}
+
+/// [`slice_x`] along any axis (0 = X, 1 = Y, 2 = Z).
+pub(crate) fn slice_axis(mesh: &PolyMesh, step: f64, axis: usize) -> PolyMesh {
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
     out.verts = mesh.verts.clone();
@@ -267,15 +281,15 @@ fn slice_x(mesh: &PolyMesh, step: f64) -> PolyMesh {
     }
     let bb = mesh.aabb();
     let eps = step * 1e-6;
-    let first = (bb.min.x / step).ceil() as i64;
-    let last = (bb.max.x / step).floor() as i64;
+    let first = (comp(bb.min, axis) / step).ceil() as i64;
+    let last = (comp(bb.max, axis) / step).floor() as i64;
     for k in first..=last {
         let c = k as f64 * step;
         let mut cut: HashMap<(usize, usize), usize> = HashMap::new();
         let mut next: Vec<([usize; 3], usize)> = Vec::with_capacity(tris.len());
         for (t, fi) in tris {
             let side = |v: usize| -> i8 {
-                let d = out.verts[v].x - c;
+                let d = comp(out.verts[v], axis) - c;
                 if d > eps {
                     1
                 } else if d < -eps {
@@ -293,7 +307,7 @@ fn slice_x(mesh: &PolyMesh, step: f64) -> PolyMesh {
                 let key = (a.min(b), a.max(b));
                 *cut.entry(key).or_insert_with(|| {
                     let (pa, pb) = (verts[a], verts[b]);
-                    let f = (c - pa.x) / (pb.x - pa.x);
+                    let f = (c - comp(pa, axis)) / (comp(pb, axis) - comp(pa, axis));
                     verts.push(pa + (pb - pa) * f);
                     verts.len() - 1
                 })

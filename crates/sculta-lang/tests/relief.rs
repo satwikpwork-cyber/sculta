@@ -131,3 +131,34 @@ fn trace_rejects_bad_options() {
     let e = run(&format!(r#"t = silhouette("{DATA}/trace_logo.png", threshold=2)"#)).unwrap_err();
     assert!(e.contains("threshold must be"), "{e}");
 }
+
+#[test]
+fn drape_engraves_a_dome_and_an_oval_band_and_carries_wire_paths() {
+    let s = run(r#"units("mm")
+_dome = sphere(10, segs=96) | scale(1, 1, 0.6)
+_heart = svg("M0 3 C-3 6 -7 2 0 -5 C7 2 3 6 0 3 Z", size=7, depth=0.6) | move(0, 0, -0.5)
+dome = _dome | cut(_heart | drape(_dome))
+_band = pipe(9.8, 8.5, 4, axis=y, segs=128) | scale(1.15, 1, 0.95)
+band = _band | cut(text3d("AMORE", 1.6, 0.6) | move(0, 0, -0.4) | drape(_band, axis="y"))
+_paths = drape([scroll(6, 1.5), scroll(6, 1.5, rot=90)], _dome, step=0.1)
+fil = wire(_paths, r=0.3)
+"#)
+    .unwrap();
+    for p in ["dome", "band", "fil"] {
+        sound(&s, p);
+    }
+    let dome = s.get_part("dome").unwrap().aabb();
+    assert!(dome.max.z < 6.0 - 0.05, "the engraving removed the apex: {dome:?}");
+    let fil = s.get_part("fil").unwrap().aabb();
+    assert!(fil.max.z > 5.9 && fil.min.z > 4.0, "wires sit on the dome top: {fil:?}");
+}
+
+#[test]
+fn drape_rejects_mixed_modes() {
+    let e = run("t = box(2, 2, 0.2) | drape(sphere(5), dir=(0, 0, -1), axis=\"z\")").unwrap_err();
+    assert!(e.contains("not both"), "{e}");
+    let e = run("t = box(2, 2, 0.2) | drape(sphere(5), inside=true)").unwrap_err();
+    assert!(e.contains("need axis"), "{e}");
+    let e = run("t = box(20, 2, 0.2) | drape(sphere(5))").unwrap_err();
+    assert!(e.contains("fall off"), "{e}");
+}

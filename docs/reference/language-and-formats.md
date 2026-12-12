@@ -133,6 +133,12 @@ These tools put artwork on a piece: `svg()`, `heightmap()` and `silhouette()` ma
 | `silhouette("logo.png", size=10, depth=0.5, ...)` | The inked areas of an image (traced as with `mode="outline"`, holes kept) extruded `depth` thick, like `svg()`. Takes the same options as `trace()`. |
 | `piece \| wrap(r, at=0, inside=false)` | Bends a flat piece around a cylinder of radius `r` on the Y axis, the axis of a band made with `torus(...) \| rot(90, 0, 0)`, `pipe(..., axis=y)` or `size_curve()`. The piece's X runs around the band, centred at `at` degrees (0 = top, 90 = +X side, 180 = bottom); its Z becomes height off the surface, outward, or toward the centre with `inside=true`, where text then reads correctly from inside the ring. |
 
+| `piece \| drape(target, dir=(0,0,-1), at=, step=)` | Lays flat art onto any surface of `target`: a dome, a cabochon back, a pendant face. Each point of the art is carried straight along `dir` (default straight down) to the first surface it meets and lifted its own `z` along the surface normal there, so an engraving keeps an even depth and a wire stays round. The art's origin lands over `at=` (default: the target's centre). The art is split into strips `step` apart (automatic) so it bends with the surface. |
+| `piece \| drape(target, axis="y", angle=0, inside=false, at=)` | Like `wrap()`, but onto the real outer surface of a band that is oval, tapered, domed (bombe) or comfort-fit: art X runs around the axis (arc length where the art is centred), art Y along it, `angle` places the centre (0 = top, +Z; for `axis="z"`, +Y). `inside=true` uses the inner surface and mirrors the art so it reads from inside. `axis=` may be `"x"`, `"y"`, `"z"` or a vector through `at=`. |
+| `drape(paths, target, ...)` | The same for point paths (one path or a list): points are added along long segments, then carried onto the surface, ready for `wire()` so filigree sits on a curved piece. |
+
+Art that hangs over the edge of the target is an error that says how many points missed.
+
 To engrave, place the art from `z = -depth` to a little above 0 and cut it. To emboss, place it from a little below 0 and add it. The small overlap keeps the boolean away from touching surfaces.
 
 ```text
@@ -151,6 +157,19 @@ _lines = trace("scroll_sketch.jpg", size=18, adaptive=true)
 brooch = wire(_lines, r=0.35) | mat(metal="18k yellow gold")
 _logo = silhouette("logo.png", 5, 0.4) | move(0, 0, -0.3) | wrap(9.8)
 band = pipe(9.8, 8.5, 4, axis=y, segs=128) | cut(_logo)
+```
+
+On curved pieces, use `drape()`: here a domed band gets the traced sketch engraved on its side and a filigree scroll on each shoulder (`tools/render/example_draped_band.sc`, about 0.8 s).
+
+```text
+units("mm")
+_band = torus(10.4, 1.9, segs=96, rings=48) | rot(90, 0, 0) | scale(1, 1.35, 1)
+_groove = wire(drape(trace("heart_sketch.jpg", size=4.4, rot=90), _band, axis="y", angle=90), r=0.11)
+_left = drape(scroll(3.2, 1.4, rot=90), _band, axis="y", angle=56)
+_right = drape(scroll(3.2, 1.4, rot=90), _band, axis="y", angle=124)
+band = _band | cut(_groove) | add(wire([_left, _right], r=0.22)) | mat(metal="18k rose gold")
+_dome = sphere(10, segs=96) | scale(1, 1, 0.6)
+cabochon = _dome | cut(svg("heart.svg", 7, 0.6) | move(0, 0, -0.5) | drape(_dome))
 ```
 
 Image and SVG files follow the same rules as `load()`: they are read from disk only where filesystem import is allowed (and inside `--allow-import-dir` roots); sandboxed servers take them as uploaded assets.
