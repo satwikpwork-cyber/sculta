@@ -82,3 +82,22 @@ fn errors_are_clear() {
     let e = run(r#"x = wire([(0, 0, 0), (1, 0, 0)], r=0)"#).unwrap_err();
     assert!(e.contains("positive"), "{e}");
 }
+
+#[test]
+fn tapered_wires_from_r_end_or_a_radius_per_point() {
+    let s = run(r#"units("mm")
+tendril = wire(scroll(8, 1.6), r=0.5, r_end=0.12)
+bead = wire([(0, 0, 0), (2, 0, 0), (4, 0, 0)], r=[0.2, 0.6, 0.2])
+"#)
+    .unwrap();
+    for p in ["tendril", "bead"] {
+        let inv = MeshInvariants::compute(s.get_part(p).unwrap());
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "{p}: {inv:?}");
+    }
+    let bb = s.get_part("bead").unwrap().aabb();
+    assert!((bb.max.z - 0.6).abs() < 0.03 && (bb.min.x + 0.2).abs() < 0.03, "{bb:?}");
+    let e = run("w = wire([(0, 0, 0), (2, 0, 0)], r=[0.2, 0.3, 0.4])").unwrap_err();
+    assert!(e.contains("one radius per point"), "{e}");
+    let e = run("w = wire(scroll(5), r=0.3, r_end=0.1, strands=3)").unwrap_err();
+    assert!(e.contains("cannot also be twisted"), "{e}");
+}

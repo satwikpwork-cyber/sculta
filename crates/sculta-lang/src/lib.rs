@@ -199,7 +199,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "microprongs" | "microprong" => Some("microprongs(gems, side=true, between=true, closed=false, side_w=, side_h=, wedge=, between_w=, between_h=, tilt=, bevel_bottom=50, path=, channel=true, channel_d=)"),
         "auto_prongs" => Some("auto_prongs(gems, size=0.4, height=0.2, gap=0.6, max_gap=0.5, merge=0.3, uniformity=0.5)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
-        "blend" | "blend_cut" | "blend_intersect" => Some("a | blend(b or [b, c], k=0.5, res=) or blend([a, b, c], k=); blend_cut / blend_intersect the same"),
+        "blend" | "blend_cut" | "blend_intersect" => Some("a | blend(b or [b, c], k=0.5, res=, sharp=true) or blend([a, b, c], k=); blend_cut / blend_intersect the same"),
         "offset" => Some("offset(d, res=)"),
         "svg" => Some("svg(\"file.svg\" or \"<svg...>\" or \"M0 0 L...\", size=10, depth=0.5, segs=12)"),
         "heightmap" | "relief" => Some("heightmap(\"img.png\", size=10 or (w, l), depth=0.5, base=, invert=false, res=)"),
@@ -260,10 +260,10 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `remesh(voxel_size=0.0)` — Surface Nets voxel remesh (0 = auto diag/28; heals dirty/multi-shell meshes to watertight)\n\
              - `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)` — exact watertight half-space plane cut + planar cap\n\
              Organic (signed distance fields, Surface Nets; always watertight):\n\
-             - `a | blend(b, k=0.5, res=)` / `blend([a, b, c], k=)` — smooth union: joins grow a fillet of radius ~k (leaves on a stem, melted settings, flowing shanks). k=0 is a voxelized hard union.\n\
+             - `a | blend(b, k=0.5, res=)` / `blend([a, b, c], k=)` — smooth union: joins grow a fillet of radius ~k (leaves on a stem, melted settings, flowing shanks). k=0 is a voxelized hard union. Sharp edges of the inputs stay sharp away from the fillet (`sharp=false` rounds everything slightly).\n\
              - `a | blend_cut(b, k=)` — carve b out with rounded edges; `a | blend_intersect(b, k=)` — keep the overlap, rounded.\n\
              - `offset(d, res=)` — grow (d>0, rounds every edge) or shrink (d<0) a solid by d.\n\
-             - `res=` voxel size (0 = auto, diagonal/160; capped at 8M voxels): use about k/4 or finer for a visible fillet; blends output dense meshes, so blend first, then cut gem seats.\n\
+             - `res=` voxel size (auto: 3 voxels across the thinnest input, 2 across k, at most diagonal/160; capped at 8M voxels): use about k/4 or finer for a visible fillet; blends output dense meshes, so blend first, then cut gem seats.\n\
              - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in sculta-server)\n\
              - `features(part)` — compile & cache compact CAD facts (planes, bores/bosses, symmetry, wall thickness)"
         ),
@@ -304,7 +304,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - CLI `sculta eval --gem-map map.svg [--gem-map-view auto|top|front|...]` — gem outlines coloured by kind with a legend.\n\
              Filigree (wires are exact round capsules on a voxel grid; always watertight):\n\
              - `spiral(r0, r1, turns=3, at=, rot=)` / `scroll(w, turns=1.5, kind=\"s\"|\"c\", at=, rot=)` — point lists in XY for wire(), tube(), distribute().\n\
-             - `wire(path or [paths], r=0.3, strands=1, twist=6r, closed=false, k=)` — round wire; strands=2-6 twists a rope with one turn per `twist`; k = solder fillet between wires.\n\
+             - `wire(path or [paths], r=0.3, r_end=, strands=1, twist=6r, closed=false, k=)` — round wire; strands=2-6 twists a rope with one turn per `twist`; `r_end=` tapers it (or `r=[...]` one radius per point); k = solder fillet between wires.\n\
              - `beads(path, d=0.5, spacing=d*1.05, closed=false)` — granulation (spacing > d, separate balls) or milgrain (spacing < d, fused beading).\n\
              - `filigree(outline, motif=\"scroll\"|\"c\"|\"spiral\"|\"wave\", size=4, wire=0.25, frame=1.4*wire, rim=0, strands=3, granules=0, res=)` — a lace panel: frame wire on the outline, motifs clipped inside and bridged so the piece is one part; rim= adds a twisted rope border, granules= a ring of balls."
         ),

@@ -88,3 +88,20 @@ fn coarse_voxels_warn() {
     let w = s.take_warnings().join("\n");
     assert!(w.contains("under two voxels"), "{w}");
 }
+
+#[test]
+fn blends_keep_sharp_edges_unless_asked_not_to() {
+    let s = run(r#"units("mm")
+_b = box(10, 10, 4)
+_s = sphere(3, segs=48) | move(0, 0, 2.5)
+crisp = _b | blend(_s, k=1, res=0.1)
+soft = _b | blend(_s, k=1, res=0.1, sharp=false)
+grown = _b | offset(0.5, res=0.1, sharp=true)
+"#)
+    .unwrap();
+    let near = |part: &str, p: (f64, f64, f64)| {
+        s.get_part(part).unwrap().verts.iter().map(|v| ((v.x - p.0).powi(2) + (v.y - p.1).powi(2) + (v.z - p.2).powi(2)).sqrt()).fold(f64::MAX, f64::min)
+    };
+    let (c, f) = (near("crisp", (5.0, 5.0, 2.0)), near("soft", (5.0, 5.0, 2.0)));
+    assert!(c < 0.02 && f > 2.0 * c, "crisp corner {c}, soft corner {f}");
+}
